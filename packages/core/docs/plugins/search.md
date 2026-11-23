@@ -40,8 +40,32 @@ indexed; other values are ignored.
 - `prefix`: when `true`, the last term also matches longer terms (`sea` finds
   `search`), for search-as-you-type.
 
+- `tags`: exact tag filters, described below.
+
 Every term must match. Matching ignores case and accents, and terms are runs of
 letters and digits. `tokenize(text)` exposes the same rules.
+
+## Tags
+
+Fields listed in `tags` are indexed as whole values, so `'node-js'` only
+matches `'node-js'`. Comparison ignores case and accents. A tag field holds a
+string or an array of strings, and an index may declare `tags` without `fields`.
+
+```javascript
+const search = fullTextSearch({
+  indexes: {
+    posts: { path: ['posts'], fields: ['title', 'body'], tags: ['tags', 'meta.category'] },
+  },
+});
+
+await search.query('posts', 'deepbase', { tags: { tags: ['node', 'sqlite'] } });
+await search.query('posts', '', { tags: { 'meta.category': 'guides' } });
+```
+
+Filters are keyed by the tag field as declared, and every requested value must
+be present. With empty text, the query returns every record that has the tags,
+sorted by key with a score of `0`. A field listed only in `tags` does not take
+part in text matching; list it in `fields` too for both.
 
 ## Index maintenance
 

@@ -79,6 +79,60 @@ describe('deepbase/plugins/search', function() {
     await assert.rejects(search.query('nope', 'x'), /not defined/);
   });
 
+  it('filters by whole tag values across tag fields', async function() {
+    const search = fullTextSearch({
+      indexes: {
+        posts: { path: ['posts'], fields: ['title'], tags: ['tags', 'meta.category'] },
+      },
+    });
+    const db = new DeepBase(new MemoryDriver()).use(search);
+    await db.set('posts', 'a', { title: 'deepbase intro', tags: ['Node', 'SQLite'], meta: { category: 'Guías' } });
+    await db.set('posts', 'b', { title: 'deepbase drivers', tags: ['node-js', 'sqlite'] });
+    await db.set('posts', 'c', { title: 'untitled', tags: 'node' });
+    await db.set('posts', 'd', { tags: ['node'] });
+
+    assert.deepStrictEqual(keys(await search.query('posts', 'deepbase', { tags: { tags: 'node' } })), ['a']);
+    assert.deepStrictEqual(keys(await search.query('posts', 'deepbase', { tags: { tags: ['sqlite'] } })), ['a', 'b']);
+    assert.deepStrictEqual(
+      keys(await search.query('posts', 'deepbase', { tags: { tags: ['sqlite', 'node-js'] } })),
+      ['b'],
+    );
+    assert.deepStrictEqual(
+      keys(await search.query('posts', '', { tags: { 'meta.category': 'guias', tags: 'node' } })),
+      ['a'],
+    );
+    assert.deepStrictEqual(await search.query('posts', '', { tags: { tags: 'node' } }), [
+      { key: 'a', path: ['posts', 'a'], score: 0 },
+      { key: 'c', path: ['posts', 'c'], score: 0 },
+      { key: 'd', path: ['posts', 'd'], score: 0 },
+    ]);
+    assert.deepStrictEqual(keys(await search.query('posts', 'node')), []);
+    assert.deepStrictEqual(keys(await search.query('posts', 'deepbase', { tags: { tags: [] } })).sort(), ['a', 'b']);
+    assert.deepStrictEqual(await search.query('posts', '', { tags: {} }), []);
+    assert.deepStrictEqual(await search.query('posts', '', { tags: { tags: 'missing' } }), []);
+
+    await db.set('posts', 'd', 'tags', ['rust']);
+    await db.del('posts', 'c');
+    assert.deepStrictEqual(keys(await search.query('posts', '', { tags: { tags: 'node' } })), ['a']);
+    assert.deepStrictEqual(keys(await search.query('posts', '', { tags: { tags: 'rust' } })), ['d']);
+
+    await assert.rejects(search.query('posts', '', { tags: { author: 'x' } }), /no tag field author/);
+    await assert.rejects(search.query('posts', '', { tags: { tags: [1] } }), /string or an array/);
+    await assert.rejects(search.query('posts', '', { tags: ['node'] }), /object of tag fields/);
+  });
+
+  it('accepts tag-only indexes and rejects repeated tag fields', async function() {
+    assert.throws(
+      () => fullTextSearch({ indexes: { posts: { path: ['posts'], tags: ['tags', 'tags'] } } }),
+      /must not repeat/,
+    );
+    const search = fullTextSearch({ indexes: { posts: { path: ['posts'], tags: ['tags'] } } });
+    const db = new DeepBase(new MemoryDriver()).use(search);
+    await db.set('posts', 'a', { tags: ['x'] });
+    assert.deepStrictEqual(keys(await search.query('posts', '', { tags: { tags: 'X' } })), ['a']);
+    assert.deepStrictEqual(await search.query('posts', 'x'), []);
+  });
+
   it('follows every write operation that reaches the index path', async function() {
     const search = postsSearch();
     const db = new DeepBase(new MemoryDriver()).use(search);

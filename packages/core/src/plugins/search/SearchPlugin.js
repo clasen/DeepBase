@@ -17,11 +17,18 @@ function validatePath(path, label) {
  * @returns {string[]} Terms in order of appearance
  */
 export function tokenize(text) {
-  return text
-    .normalize('NFD')
-    .replace(/\p{M}+/gu, '')
-    .toLowerCase()
-    .match(/[\p{L}\p{N}]+/gu) ?? [];
+  return foldCase(text).match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+function foldCase(text) {
+  return text.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
+}
+
+function normalizeFields(fields, label, name) {
+  if (!Array.isArray(fields)) {
+    throw new TypeError(`Search index ${name} ${label} must be an array`);
+  }
+  return fields.map((field) => normalizeQueryField(field, 'fullTextSearch'));
 }
 
 function readTexts(record, field) {
@@ -39,13 +46,19 @@ function readTexts(record, field) {
 }
 
 class SearchIndex {
-  constructor(name, { path, fields }) {
+  constructor(name, { path, fields = [], tags = [] }) {
     this.name = name;
     this.path = validatePath(path, `Search index ${name} path`);
-    if (!Array.isArray(fields) || fields.length === 0) {
-      throw new TypeError(`Search index ${name} requires a non-empty fields array`);
+    this.fields = normalizeFields(fields, 'fields', name);
+    this.tagFields = new Map(
+      normalizeFields(tags, 'tags', name).map((field) => [field.join('.'), field]),
+    );
+    if (this.tagFields.size !== tags.length) {
+      throw new TypeError(`Search index ${name} tags must not repeat a field`);
     }
-    this.fields = fields.map((field) => normalizeQueryField(field, 'fullTextSearch'));
+    if (this.fields.length === 0 && this.tagFields.size === 0) {
+      throw new TypeError(`Search index ${name} requires fields or tags`);
+    }
     this.stale = true;
     this.dirty = new Set();
     this.refreshing = Promise.resolve();
@@ -54,6 +67,7 @@ class SearchIndex {
 
   reset() {
     this.postings = new Map();
+    this.tagPostings = new Map([...this.tagFields.keys()].map((field) => [field, new Map()]));
     this.documents = new Map();
     this.totalLength = 0;
   }
@@ -78,6 +92,14 @@ class SearchIndex {
       posting.delete(key);
       if (posting.size === 0) this.postings.delete(term);
     }
+    for (const [field, values] of document.tags) {
+      const postings = this.tagPostings.get(field);
+      for (const value of values) {
+        const keys = postings.get(value);
+        keys.delete(key);
+        if (keys.size === 0) postings.delete(value);
+      }
+    }
     this.totalLength -= document.length;
     this.documents.delete(key);
   }
@@ -93,14 +115,41 @@ class SearchIndex {
         }
       }
     }
-    if (length === 0) return;
+
+    const tags = new Map();
+    for (const [name, field] of this.tagFields) {
+      const values = new Set(readTexts(record, field).map(foldCase));
+      if (values.size > 0) tags.set(name, values);
+    }
+    if (length === 0 && tags.size === 0) return;
 
     for (const [term, frequency] of terms) {
       if (!this.postings.has(term)) this.postings.set(term, new Map());
       this.postings.get(term).set(key, frequency);
     }
-    this.documents.set(key, { terms, length });
+    for (const [field, values] of tags) {
+      const postings = this.tagPostings.get(field);
+      for (const value of values) {
+        if (!postings.has(value)) postings.set(value, new Set());
+        postings.get(value).add(key);
+      }
+    }
+    this.documents.set(key, { terms, tags, length });
     this.totalLength += length;
+  }
+
+  matchTags(tags) {
+    let candidates = null;
+    for (const [field, requested] of Object.entries(tags)) {
+      const postings = this.tagPostings.get(field);
+      for (const value of typeof requested === 'string' ? [requested] : requested) {
+        const keys = postings.get(foldCase(value)) ?? new Set();
+        candidates = candidates === null
+          ? new Set(keys)
+          : new Set([...candidates].filter((key) => keys.has(key)));
+      }
+    }
+    return candidates;
   }
 
   async refresh(db) {
@@ -142,11 +191,31 @@ class SearchIndex {
     return [...this.postings.keys()].filter((candidate) => candidate.startsWith(term));
   }
 
-  score(text, { limit, prefix = false }) {
+  score(text, { limit, prefix = false, tags = {} }) {
     const tokens = tokenize(text);
+    const candidates = this.matchTags(tags);
+    let scores;
+    if (tokens.length > 0) {
+      scores = this.textScores(tokens, prefix);
+      if (candidates !== null) {
+        for (const key of scores.keys()) if (!candidates.has(key)) scores.delete(key);
+      }
+    } else if (candidates !== null) {
+      scores = new Map([...candidates].map((key) => [key, 0]));
+    } else {
+      return [];
+    }
+
+    const hits = [...scores]
+      .map(([key, score]) => ({ key, path: [...this.path, key], score }))
+      .sort((left, right) => right.score - left.score || (left.key < right.key ? -1 : 1));
+    return limit === undefined ? hits : hits.slice(0, limit);
+  }
+
+  textScores(tokens, prefix) {
     const prefixTerm = prefix ? tokens.at(-1) : undefined;
     const terms = [...new Set(tokens)];
-    if (terms.length === 0 || this.documents.size === 0) return [];
+    if (this.documents.size === 0) return new Map();
 
     const count = this.documents.size;
     const averageLength = this.totalLength / count;
@@ -175,11 +244,7 @@ class SearchIndex {
         else scores.delete(key);
       }
     }
-
-    const hits = [...scores]
-      .map(([key, score]) => ({ key, path: [...this.path, key], score }))
-      .sort((left, right) => right.score - left.score || (left.key < right.key ? -1 : 1));
-    return limit === undefined ? hits : hits.slice(0, limit);
+    return scores;
   }
 }
 
@@ -250,15 +315,29 @@ export class SearchPlugin {
   async query(name, text, options = {}) {
     const index = this._index(name);
     if (typeof text !== 'string') throw new TypeError('search query requires a string');
-    const { limit, prefix } = options;
+    const { limit, prefix, tags } = options;
     if (limit !== undefined && (!Number.isInteger(limit) || limit < 0)) {
       throw new TypeError('search limit must be a non-negative integer');
     }
     if (prefix !== undefined && typeof prefix !== 'boolean') {
       throw new TypeError('search prefix must be a boolean');
     }
+    if (tags !== undefined) {
+      if (tags === null || typeof tags !== 'object' || Array.isArray(tags)) {
+        throw new TypeError('search tags must be an object of tag fields');
+      }
+      for (const [field, values] of Object.entries(tags)) {
+        if (!index.tagFields.has(field)) {
+          throw new Error(`Search index ${name} has no tag field ${field}`);
+        }
+        if (typeof values !== 'string'
+          && !(Array.isArray(values) && values.every((value) => typeof value === 'string'))) {
+          throw new TypeError(`search tags.${field} must be a string or an array of strings`);
+        }
+      }
+    }
     await this._refresh(index);
-    return index.score(text, { limit, prefix });
+    return index.score(text, { limit, prefix, tags });
   }
 
   async rebuild(name) {

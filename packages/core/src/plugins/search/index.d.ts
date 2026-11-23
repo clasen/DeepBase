@@ -9,7 +9,8 @@ import type {
 
 export interface SearchIndexOptions {
     path: DeepBasePathSegment[];
-    fields: Array<string | string[]>;
+    fields?: Array<string | string[]>;
+    tags?: Array<string | string[]>;
 }
 
 export interface SearchPluginOptions {
@@ -19,6 +20,7 @@ export interface SearchPluginOptions {
 export interface SearchQueryOptions {
     limit?: number;
     prefix?: boolean;
+    tags?: Record<string, string | string[]>;
 }
 
 export interface SearchHit {
