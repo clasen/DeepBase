@@ -89,6 +89,9 @@ import { SqliteDriver } from 'deepbase-sqlite'; // pragma + busyTimeoutMs/busyRe
 import { RedisDriver } from 'deepbase-redis';
 import { RedisDriver as RedisJsonDriver } from 'deepbase-redis-json';
 import { IndexedDBDriver } from 'deepbase-indexeddb';
+
+// Built-in plugins (included in deepbase)
+import { fullTextSearch } from 'deepbase/plugins/search';
 ```
 
 ## API Reference
@@ -197,6 +200,7 @@ Follow these rules when generating DeepBase code:
 13. **Stop old SQLite writers before upgrading.** Do not run old in-memory-seq binaries and new SQL-seq binaries against the same file at once.
 14. **Never install `better-sqlite3` alongside `deepbase-sqlite`.** SQLite maintenance lives on the driver: `backup()`, `checkIntegrity()`, `vacuum()`, `checkpoint()`. A second copy of the native module invites a version mismatch with the driver's.
 15. **Prefer `query()` over manual filtering.** Use `db.query(...path).where(...)` instead of `values()` plus `Array.filter()`. Remember it evaluates in memory on every supported driver (no native filtering or indexes in v1), it only covers objects (arrays are out of v1), and the encryption plugin rejects it.
+16. **Use the search plugin for text search.** Reach for `fullTextSearch()` instead of `query()` plus `includes()` or regexes. Register it before any other middleware plugin (such as encryption), and call `rebuild()` after `migrate()`, `syncAll()`, or direct driver writes.
 
 ## Examples
 
@@ -281,6 +285,31 @@ await db.query('users').any();
 ```
 
 Building the chain performs no I/O; terminal methods run it through the current read policy (`readFirst`, `readTimeout`, read hooks). Steps run in chain order and, without `orderBy()`, records are ordered by key ascending. Comparisons are strict, missing fields never match (not even `null`), a missing path returns an empty collection, and a path that does not hold an object rejects naming the path. Drivers read the stored object and evaluate in memory; filters are never pushed into the storage engine, so v1 promises no native filtering or field indexes. One exception is pagination: `deepbase-sqlite` answers a chain that *starts* with `skip()`/`take()` (including `first()`/`any()`) from the key index and rebuilds only the kept records, bounded by the driver's `queryWindowMaxRecords`/`queryWindowMaxProbes` budgets. The encryption plugin rejects `query()`.
+
+### Full-text search
+
+```javascript
+import { fullTextSearch } from 'deepbase/plugins/search';
+
+const search = fullTextSearch({
+  indexes: {
+    posts: { path: ['posts'], fields: ['title', 'body', 'author.name'], tags: ['tags'] },
+  },
+});
+const db = new DeepBase(driver).use(search); // before encryption or other middleware
+
+const hits = await search.query('posts', 'busqueda deepbase', {
+  limit: 10,
+  prefix: true,                         // last term also matches longer terms
+  tags: { tags: ['node'] },             // whole values; every requested tag must match
+});                                     // [{ key, path, score }], best score first
+const post = await db.get(...hits[0].path);
+
+await search.query('posts', '', { tags: { tags: 'node' } }); // tags only: score 0, key order
+await search.rebuild();                 // after migrate(), syncAll() or direct driver writes
+```
+
+The index lives in memory, ranks with BM25, and ignores case and accents. Every text term must match. It builds on the first query and then re-reads only the records that writes touched, so writes cost nothing extra. `path` can point at nested collections such as `['users', id, 'notes']`. Fields in `tags` match whole values and do not take part in text matching unless they are also listed in `fields`.
 
 ### Pop/shift from collections
 

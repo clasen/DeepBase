@@ -19,7 +19,7 @@ DeepBase is a powerful, flexible database abstraction that lets you use multiple
 
 DeepBase v3.0 is split into modular packages:
 
-- **`deepbase`** - Core library with encryption and links plugins (includes `deepbase-json` as dependency)
+- **`deepbase`** - Core library with encryption, links, and search plugins (includes `deepbase-json` as dependency)
 - **`deepbase-json`** - JSON filesystem driver (no external DB dependencies!)
 - **`deepbase-sqlite`** - SQLite driver on the runtime's built-in `node:sqlite` (Node.js 22.16+ or Bun, nothing to compile)
 - **`deepbase-mongodb`** - MongoDB driver
@@ -150,6 +150,34 @@ const node = await links.resolve('aliases', 'home');
 
 Resolution reports missing targets, cycles, and depth exhaustion. Links may be
 dangling and do not replace strict relational `schema.ref` fields.
+
+### Full-text search
+
+The built-in search plugin keeps an in-memory index per collection and ranks
+matches with BM25, with no dependencies:
+
+```javascript
+import { fullTextSearch } from 'deepbase/plugins/search';
+
+const search = fullTextSearch({
+  indexes: {
+    posts: { path: ['posts'], fields: ['title', 'body'], tags: ['tags'] },
+  },
+});
+const db = new DeepBase(driver).use(search);
+
+const hits = await search.query('posts', 'busqueda deepbase', {
+  limit: 10,
+  tags: { tags: ['node'] },
+});
+// [{ key, path: ['posts', key], score }], best score first
+```
+
+Matching ignores case and accents, `prefix: true` enables search-as-you-type,
+and tag fields filter by whole values. The index builds on the first query and
+then re-reads only the records that writes touched. Register it before other
+middleware plugins such as encryption. See the
+[search documentation](packages/core/docs/plugins/search.md).
 
 ## 🔥 Core Features
 
