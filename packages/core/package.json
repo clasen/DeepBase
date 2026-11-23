@@ -22,6 +22,11 @@
       "require": "./src/plugins/links/index.cjs",
       "import": "./src/plugins/links/index.js"
     },
+    "./plugins/search": {
+      "types": "./src/plugins/search/index.d.ts",
+      "require": "./src/plugins/search/index.cjs",
+      "import": "./src/plugins/search/index.js"
+    },
     "./path": {
       "types": "./src/path.d.ts",
       "require": "./src/path.cjs",
@@ -29,7 +34,7 @@
     }
   },
   "scripts": {
-    "test": "mocha test/test.js test/query.js test/array.js test/encryption.js test/links.js"
+    "test": "mocha test/test.js test/query.js test/array.js test/encryption.js test/links.js test/search.js"
   },
   "dependencies": {
     "deepbase-json": "^4.0.0",

@@ -147,10 +147,11 @@ Built-in plugins, included in the `deepbase` package:
 
 - [`deepbase/plugins/encryption`](docs/plugins/encryption.md) encrypts the whole document as one ciphertext (Node.js).
 - [`deepbase/plugins/links`](docs/plugins/links.md) resolves explicit path links (portable).
+- [`deepbase/plugins/search`](docs/plugins/search.md) adds in-memory full-text search with BM25 ranking (portable).
 
 Import each plugin from its own entry point and register it with `.use()`.
-Both entry points support ESM, CommonJS, and TypeScript. Importing the core or
-links does not load the encryption plugin.
+Every entry point supports ESM, CommonJS, and TypeScript. Importing the core,
+links, or search does not load the encryption plugin.
 
 ## Timeout Configuration
 
