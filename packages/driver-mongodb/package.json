@@ -1,6 +1,6 @@
 {
   "name": "deepbase-mongodb",
-  "version": "4.1.2",
+  "version": "4.1.3",
   "description": "⚡ DeepBase MongoDB - MongoDB database driver",
   "type": "module",
   "main": "src/index.cjs",
@@ -17,7 +17,7 @@
     "mongodb": "^7.10.0"
   },
   "peerDependencies": {
-    "deepbase": "^4.1.2"
+    "deepbase": "^4.1.3"
   },
   "scripts": {
     "test": "mocha test/test.js"
