@@ -1,6 +1,6 @@
 {
   "name": "deepbase-indexeddb",
-  "version": "4.1.1",
+  "version": "4.1.2",
   "description": "⚡ DeepBase IndexedDB - browser storage driver",
   "type": "module",
   "main": "src/index.cjs",
@@ -15,7 +15,7 @@
   },
   "dependencies": {},
   "peerDependencies": {
-    "deepbase": "^4.1.1"
+    "deepbase": "^4.1.2"
   },
   "scripts": {
     "test": "echo \"IndexedDB tests need a browser: run npm run test:browser (headless Chrome) or open test/test.html over HTTP\"",
