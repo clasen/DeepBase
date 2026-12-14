@@ -1,4 +1,4 @@
-import { DeepBaseDriver, evaluateQuery, removeKey } from 'deepbase';
+import { DeepBaseDriver, evaluateQuery } from 'deepbase';
 import { and, asc, desc, eq, gte, lt, sql } from 'drizzle-orm';
 import { integer as pgInteger, pgTable, text as pgText } from 'drizzle-orm/pg-core';
 import { int as mysqlInt, mysqlTable, text as mysqlText, varchar as mysqlVarchar } from 'drizzle-orm/mysql-core';
@@ -66,6 +66,7 @@ export class DrizzleDriver extends DeepBaseDriver {
    */
   constructor({ db, table, tableName = 'deepbase_main', client, onDisconnect, reopen, ensureTable = true, ...opts } = {}) {
     super(opts);
+    this._supportsRootReplacement = true;
 
     if (!db) {
       throw new Error('DrizzleDriver requires db (drizzle instance)');
@@ -97,14 +98,17 @@ export class DrizzleDriver extends DeepBaseDriver {
 
   _setTxn(key, jsonValue, keys) {
     this.drizzle.transaction((tx) => {
-      this._expandParentObjects(tx, keys);
-      this._replaceRow(tx, key, jsonValue);
+      this._setRows(tx, key, jsonValue, keys);
     });
+  }
+
+  _setRows(tx, key, jsonValue, keys) {
+    if (!this._prepareParents(tx, keys, jsonValue)) this._replaceRow(tx, key, jsonValue);
   }
 
   _delTxn(key, childRange, keys) {
     this.drizzle.transaction((tx) => {
-      this._expandParentObjects(tx, keys);
+      if (this._prepareParents(tx, keys, null)) return;
       this._delRow(tx, key);
       this._deleteChildren(tx, childRange);
     });
@@ -284,8 +288,8 @@ export class DrizzleDriver extends DeepBaseDriver {
       const currentValue = this._getSyncFrom(tx, keys);
       const newValue = func(currentValue);
       const key = this._pathToKey(keys);
-      this._expandParentObjects(tx, keys);
-      this._replaceRow(tx, key, JSON.stringify(newValue));
+      const jsonValue = JSON.stringify(newValue);
+      this._setRows(tx, key, jsonValue, keys);
       return keys;
     });
   }
@@ -451,32 +455,8 @@ export class DrizzleDriver extends DeepBaseDriver {
       return;
     }
 
-    if (this._delArrayElement(keys)) return;
-
     const key = this._pathToKey(keys);
     this._delTxn(key, this._childRange(key), keys);
-  }
-
-  /**
-   * A stored array lives in one row, so deleting one of its indexes has to
-   * splice the array and rewrite that row instead of deleting a child row that
-   * does not exist. Returns true when the array handled the delete.
-   * @param {Array<string|number>} keys - Path to the parent plus the index
-   * @returns {boolean} True when an array element was removed
-   */
-  _delArrayElement(keys) {
-    if (keys.length < 2) return false;
-
-    const parentPath = keys.slice(0, -1);
-    const parent = this._getSync(parentPath);
-    if (!Array.isArray(parent)) return false;
-
-    const index = keys[keys.length - 1];
-    // removeKey() splices real indexes and ignores everything else.
-    if (!removeKey(parent, index)) return false;
-
-    this._setTxn(this._pathToKey(parentPath), JSON.stringify(parent), keys);
-    return true;
   }
 
   async inc(...args) {
@@ -630,23 +610,6 @@ export class DrizzleDriver extends DeepBaseDriver {
     this._setNestedValue(obj[key], path.slice(1), value);
   }
 
-  _flattenObject(obj, prefix = '') {
-    const entries = [];
-
-    for (const [key, value] of Object.entries(obj)) {
-      const escapedKey = this._escapeDots(String(key));
-      const fullKey = prefix ? `${prefix}.${escapedKey}` : escapedKey;
-
-      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        entries.push(...this._flattenObject(value, fullKey));
-      } else {
-        entries.push([fullKey, value]);
-      }
-    }
-
-    return entries;
-  }
-
   /** @param {any} d */
   _getFromParent(d, path) {
     for (let i = path.length - 1; i > 0; i--) {
@@ -676,25 +639,31 @@ export class DrizzleDriver extends DeepBaseDriver {
   }
 
   /** @param {any} d */
-  _expandParentObjects(d, path) {
+  // Return true when an ancestor handles the entire mutation. A null
+  // argument means deletion, whereas a stored JSON null is the string "null".
+  _prepareParents(d, path, jsonValue) {
     for (let i = 1; i < path.length; i++) {
-      const parentPath = path.slice(0, i);
-      const parentKey = this._pathToKey(parentPath);
-      const parentRow = this._getRow(d, parentKey);
+      const parentKey = this._pathToKey(path.slice(0, i));
+      const row = this._getRow(d, parentKey);
+      if (!row) continue;
 
-      if (parentRow) {
-        const parentValue = JSON.parse(parentRow.value);
+      const parent = JSON.parse(row.value);
+      if (Array.isArray(parent)) {
+        const edited = this._editArrayRow(parent, path.slice(i), jsonValue);
+        if (edited !== null) this._replaceRow(d, parentKey, edited);
+        return true;
+      }
 
-        if (parentValue !== null && typeof parentValue === 'object' && !Array.isArray(parentValue)) {
-          this._delRow(d, parentKey);
-
-          const entries = this._flattenObject(parentValue, parentKey);
-          for (const [key, value] of entries) {
-            this._setRow(d, key, JSON.stringify(value));
-          }
+      const object = parent !== null && typeof parent === 'object';
+      if (jsonValue === null && (!object || !Object.hasOwn(parent, path[i]))) return true;
+      this._delRow(d, parentKey);
+      if (object) {
+        for (const [key, value] of this._flattenObject(parent, parentKey)) {
+          this._setRow(d, key, JSON.stringify(value));
         }
       }
     }
+    return false;
   }
 }
 

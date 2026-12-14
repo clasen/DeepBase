@@ -508,6 +508,51 @@ describe('JsonDriver', function() {
     });
   });
 
+  it('leaves an unopened file intact on disconnect', async function() {
+    const driver = new JsonDriver({ name: 'unopened', path: testDataPath });
+    fs.writeFileSync(driver.fileName, '{"kept":true}');
+    await driver.disconnect();
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(driver.fileName)), { kept: true });
+  });
+
+  it('keeps the previous root when a migration cannot save it', async function() {
+    const source = new JsonDriver({ name: 'source', path: testDataPath });
+    const target = db.getDriver();
+    const migration = new DeepBase([source, target]);
+    await migration.connect();
+    await source.set('new', true);
+    await target.set('old', true);
+    target._saveToFile = async () => { throw new Error('save failed'); };
+    await assert.rejects(migration.migrate(), /save failed/);
+    assert.deepStrictEqual(await target.get(), { old: true });
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(target.fileName)), { old: true });
+    await source.dispose();
+  });
+
+  it('replaces JSON in one save during migration and reports committed progress', async function() {
+    const source = new SqliteDriver({ name: 'source', path: testDataPath });
+    const target = db.getDriver();
+    const migration = new DeepBase([source, target]);
+    try {
+      await source.set({ users: { a: {}, b: { active: true } }, list: [1, 2] });
+      await target.set('old', true);
+      const save = target._saveToFile.bind(target);
+      let saves = 0;
+      target._saveToFile = (...args) => { saves++; return save(...args); };
+      const events = [];
+      const result = await migration.migrate(0, 1, {
+        batchSize: 2, onProgress: event => events.push(event),
+      });
+      assert.deepStrictEqual(await target.get(), await source.get());
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(target.fileName)), await source.get());
+      assert.deepStrictEqual(result, { migrated: 3, errors: 0 });
+      assert.deepStrictEqual(events, [{ migrated: 2, errors: 0, current: 'users.b.active' }]);
+      assert.strictEqual(saves, 1);
+    } finally {
+      await source.disconnect();
+    }
+  });
+
   describe('Dispose', function() {
     it('waits for pending writes, clears memory and releases the singleton', async function() {
       const driver = db.getDriver(0);
@@ -777,6 +822,18 @@ describe('JsonDriver', function() {
         fs.rmSync(multiProcessPath, { recursive: true, force: true });
       }
     });
+
+    for (const close of ['disconnect', 'dispose']) {
+      it(`keeps newer writes from a different process on ${close}`, async function() {
+        const options = { name: 'shared', path: multiProcessPath, multiProcess: true };
+        const driver = new JsonDriver(options);
+        await driver.connect();
+        await driver.set('counter', 0);
+        await spawnWorker({ ...options, task: 'inc', iterations: 1 });
+        await driver[close]();
+        assert.strictEqual(JSON.parse(fs.readFileSync(driver.fileName)).counter, 1);
+      });
+    }
 
     it('getSync throws in multiProcess mode', async function() {
       const driver = new JsonDriver({ name: 'mp-getSync', path: multiProcessPath, multiProcess: true });

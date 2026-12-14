@@ -162,6 +162,49 @@ describe('deepbase/plugins/search', function() {
     assert.deepStrictEqual(keys(await search.query('posts', 'epsilon')), []);
   });
 
+  it('reindexes shifted array records and removes obsolete paths', async function() {
+    const search = postsSearch();
+    const db = new DeepBase(new MemoryDriver()).use(search);
+    await db.set('posts', ['one', 'two', 'three'].map(title => ({ title })));
+    await search.query('posts', 'one');
+    await db.shift('posts');
+    assert.deepStrictEqual(keys(await search.query('posts', 'two')), ['0']);
+    assert.deepStrictEqual(keys(await search.query('posts', 'three')), ['1']);
+    await db.del('posts', 0);
+    assert.deepStrictEqual(keys(await search.query('posts', 'three')), ['0']);
+  });
+
+  it('refreshes an indexed path when an ancestor array shifts', async function() {
+    const search = fullTextSearch({
+      indexes: { posts: { path: ['users', 1, 'posts'], fields: ['title'] } },
+    });
+    const db = new DeepBase(new MemoryDriver()).use(search);
+    await db.set('users', ['one', 'two', 'three'].map(title => ({ posts: { a: { title } } })));
+    assert.deepStrictEqual(keys(await search.query('posts', 'two')), ['a']);
+    await db.shift('users');
+    assert.deepStrictEqual(keys(await search.query('posts', 'two')), []);
+    assert.deepStrictEqual(keys(await search.query('posts', 'three')), ['a']);
+  });
+
+  it('keeps prefix, tag and limited rankings equivalent after vocabulary changes', async function() {
+    const search = fullTextSearch({
+      indexes: { posts: { path: ['posts'], fields: ['title'], tags: ['tags'] } },
+    });
+    const db = new DeepBase(new MemoryDriver()).use(search);
+    for (let i = 40; i >= 0; i--) {
+      await db.set('posts', i, { title: 'topic search' + (i % 5), tags: i % 2 ? 'odd' : 'even' });
+    }
+    const query = options => search.query('posts', 'topic se', { prefix: true, ...options });
+    const expected = (await query()).filter(hit => Number(hit.key) % 2);
+    for (const limit of [0, 1, 5, 30]) {
+      assert.deepStrictEqual(await query({ limit, tags: { tags: 'odd' } }), expected.slice(0, limit));
+    }
+    await db.set('posts', 'new', { title: 'topic second' });
+    assert.ok(keys(await query()).includes('new'));
+    await db.del('posts', 'new');
+    assert.ok(!keys(await query()).includes('new'));
+  });
+
   it('builds lazily and re-reads only the records that changed', async function() {
     const driver = new CountingDriver();
     const search = postsSearch();

@@ -1,4 +1,4 @@
-import { DeepBaseDriver, evaluateQuery, removeKey, resolveQueryWindow } from 'deepbase';
+import { DeepBaseDriver, evaluateQuery, resolveQueryWindow } from 'deepbase';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'fs';
 import * as pathModule from 'path';
@@ -19,6 +19,7 @@ export class SqliteDriver extends DeepBaseDriver {
     ...opts
   } = {}) {
     super(opts);
+    this._supportsRootReplacement = true;
 
     if (typeof path !== 'string' || path.trim() === '' || !pathModule.isAbsolute(path)) {
       throw new TypeError('SqliteDriver requires an absolute "path" option.');
@@ -417,8 +418,7 @@ export class SqliteDriver extends DeepBaseDriver {
   }
 
   _setRows(key, jsonValue, keys) {
-    this._expandParentObjects(keys);
-    this._replaceRow(key, jsonValue);
+    if (!this._prepareParents(keys, jsonValue)) this._replaceRow(key, jsonValue);
   }
 
   _replaceRow(key, jsonValue) {
@@ -436,33 +436,10 @@ export class SqliteDriver extends DeepBaseDriver {
     const key = this._pathToKey(keys);
     const childRange = this._childRange(key);
     return this._runWrite(() => {
-      if (this._delArrayElement(keys)) return;
-      this._expandParentObjects(keys);
+      if (this._prepareParents(keys, null)) return;
       this.delStmt.run(key);
       this.delChildrenStmt.run(...childRange);
     });
-  }
-
-  /**
-   * A stored array lives in one row, so deleting one of its indexes has to
-   * splice the array and rewrite that row instead of deleting a child row that
-   * does not exist. Returns true when the array handled the delete.
-   * @param {Array<string|number>} keys - Path to the parent plus the index
-   * @returns {boolean} True when an array element was removed
-   */
-  _delArrayElement(keys) {
-    if (keys.length < 2) return false;
-
-    const parentPath = keys.slice(0, -1);
-    const parent = this._getSync(parentPath);
-    if (!Array.isArray(parent)) return false;
-
-    const index = keys[keys.length - 1];
-    // removeKey() splices real indexes and ignores everything else.
-    if (!removeKey(parent, index)) return false;
-
-    this._setRows(this._pathToKey(parentPath), JSON.stringify(parent), keys);
-    return true;
   }
 
   async inc(...args) {
@@ -597,23 +574,6 @@ export class SqliteDriver extends DeepBaseDriver {
     this._setNestedValue(obj[key], path.slice(1), value);
   }
 
-  _flattenObject(obj, prefix = '') {
-    const entries = [];
-
-    for (const [key, value] of Object.entries(obj)) {
-      const escapedKey = this._escapeDots(String(key));
-      const fullKey = prefix ? `${prefix}.${escapedKey}` : escapedKey;
-
-      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        entries.push(...this._flattenObject(value, fullKey));
-      } else {
-        entries.push([fullKey, value]);
-      }
-    }
-
-    return entries;
-  }
-
   _getFromParent(path) {
     for (let i = path.length - 1; i > 0; i--) {
       const parentPath = path.slice(0, i);
@@ -641,25 +601,31 @@ export class SqliteDriver extends DeepBaseDriver {
     return this._getFromObject(obj[key], path.slice(1));
   }
 
-  _expandParentObjects(path) {
+  // Return true when an ancestor handles the entire mutation. A null
+  // argument means deletion, whereas a stored JSON null is the string "null".
+  _prepareParents(path, jsonValue) {
     for (let i = 1; i < path.length; i++) {
-      const parentPath = path.slice(0, i);
-      const parentKey = this._pathToKey(parentPath);
-      const parentRow = this.getStmt.get(parentKey);
+      const parentKey = this._pathToKey(path.slice(0, i));
+      const row = this.getStmt.get(parentKey);
+      if (!row) continue;
 
-      if (parentRow) {
-        const parentValue = JSON.parse(parentRow.value);
+      const parent = JSON.parse(row.value);
+      if (Array.isArray(parent)) {
+        const edited = this._editArrayRow(parent, path.slice(i), jsonValue);
+        if (edited !== null) this._replaceRow(parentKey, edited);
+        return true;
+      }
 
-        if (parentValue !== null && typeof parentValue === 'object' && !Array.isArray(parentValue)) {
-          this.delStmt.run(parentKey);
-
-          const entries = this._flattenObject(parentValue, parentKey);
-          for (const [key, value] of entries) {
-            this.setStmt.run(key, JSON.stringify(value));
-          }
+      const object = parent !== null && typeof parent === 'object';
+      if (jsonValue === null && (!object || !Object.hasOwn(parent, path[i]))) return true;
+      this.delStmt.run(parentKey);
+      if (object) {
+        for (const [key, value] of this._flattenObject(parent, parentKey)) {
+          this.setStmt.run(key, JSON.stringify(value));
         }
       }
     }
+    return false;
   }
 }
 

@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { DeepBase } from '../../core/src/index.js';
-import { arrayScenarios } from '../../core/test/array-scenario.js';
+import { arrayScenarios, storedRowScenarios } from '../../core/test/array-scenario.js';
 import { seedQueryFixture, queryScenarios } from '../../core/test/query-scenario.js';
 import { SqliteDriver } from '../src/SqliteDriver.js';
 import { SQLITE_CONFIG } from '../src/config.js';
@@ -219,7 +219,7 @@ for (const pragma of PRAGMA_MODES) {
     });
 
     describe('del()/pop()/shift() sobre arrays', function () {
-      for (const scenario of arrayScenarios) {
+      for (const scenario of [...arrayScenarios, ...storedRowScenarios]) {
         it(scenario.title, async function () {
           await scenario.run(db);
         });

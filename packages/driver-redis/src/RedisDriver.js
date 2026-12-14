@@ -1,5 +1,7 @@
 import { DeepBaseDriver, evaluateQuery, removeKey } from 'deepbase';
-import { createClient } from 'redis';
+import { createClient, WatchError } from 'redis';
+
+const UNCHANGED = Symbol('unchanged');
 
 export class RedisDriver extends DeepBaseDriver {
   constructor({name, prefix, url, ...opts} = {}) {
@@ -13,14 +15,18 @@ export class RedisDriver extends DeepBaseDriver {
   }
   
   async connect() {
-    await this.client.connect();
+    if (this._connected) return;
+    this._connecting ??= this.client.connect().finally(() => { this._connecting = null; });
+    await this._connecting;
     this._connected = true;
   }
-  
+
   async disconnect() {
-    await this.client.disconnect();
+    if (this._connecting) await this._connecting;
+    if (this.client.isOpen) await this.client.disconnect();
+    this._connected = false;
   }
-  
+
   async get(...args) {
     if (args.length === 0) {
       const dic = {};
@@ -33,22 +39,14 @@ export class RedisDriver extends DeepBaseDriver {
     const key = args.shift();
     const redisKey = this.name + ":" + key;
     
-    try {
-      const value = await this.client.get(redisKey);
-      if (value === null) return null;
-      
-      let data = JSON.parse(value);
-      
-      // Navigate through nested path if provided
-      for (let pathKey of args) {
-        if (data === null || data === undefined) return null;
-        data = data[pathKey];
-      }
-      
-      return data;
-    } catch (error) {
-      return null;
+    const value = await this.client.get(redisKey);
+    if (value === null) return null;
+    let data = JSON.parse(value);
+    for (const segment of args) {
+      if (data == null) return null;
+      data = data[segment];
     }
+    return data;
   }
 
   /**
@@ -63,141 +61,110 @@ export class RedisDriver extends DeepBaseDriver {
     return evaluateQuery(await this.get(...path), steps, { path });
   }
   
-  async _acquireLock(key) {
-    // Wait for any pending operation on this key to complete
-    while (this._locks.has(key)) {
-      await this._locks.get(key);
+  async _queueWrite(key, operation) {
+    const previous = this._locks.get(key) ?? Promise.resolve();
+    const pending = previous.then(operation, operation);
+    this._locks.set(key, pending);
+    try {
+      await pending;
+    } finally {
+      if (this._locks.get(key) === pending) this._locks.delete(key);
     }
-    
-    // Create a new lock for this operation
-    let releaseLock;
-    const lockPromise = new Promise(resolve => {
-      releaseLock = resolve;
+  }
+
+  // WATCH belongs to a connection. Keep it isolated from writes to other keys.
+  async _updateKey(key, edit, replayable) {
+    return this.client.executeIsolated(async client => {
+      for (;;) {
+        await client.watch(key);
+        const raw = await client.get(key);
+        const value = edit(raw === null ? null : JSON.parse(raw));
+        if (value === UNCHANGED) {
+          await client.unwatch();
+          return;
+        }
+        const transaction = client.multi();
+        if (value === undefined) transaction.del(key);
+        else transaction.set(key, JSON.stringify(value));
+        try {
+          await transaction.exec();
+          return;
+        } catch (error) {
+          // Only retry a confirmed conflict. Never replay a user callback.
+          if (!replayable || !(error instanceof WatchError)) throw error;
+        }
+      }
     });
-    
-    this._locks.set(key, lockPromise);
-    return () => {
-      this._locks.delete(key);
-      releaseLock();
-    };
+  }
+
+  async _mutate(path, update, replayable) {
+    const [key, ...parts] = path;
+    const redisKey = this.name + ':' + key;
+    await this._queueWrite(redisKey, () => this._updateKey(redisKey, current => {
+      if (!parts.length) return update(current);
+      const data = current !== null && typeof current === 'object' ? current : {};
+      let parent = data;
+      for (const segment of parts.slice(0, -1)) {
+        if (!Object.hasOwn(parent, segment) || parent[segment] === null || typeof parent[segment] !== 'object') {
+          Object.defineProperty(parent, segment, { value: {}, writable: true, enumerable: true, configurable: true });
+        }
+        parent = parent[segment];
+      }
+      const last = parts.at(-1);
+      const value = update(Object.hasOwn(parent, last) ? parent[last] : undefined);
+      if (value === undefined) delete parent[last];
+      else Object.defineProperty(parent, last, { value, writable: true, enumerable: true, configurable: true });
+      return data;
+    }, replayable));
+    return path;
   }
 
   async set(...args) {
     if (args.length < 2) return;
-    
-    const keys = args.slice(0, -1);
-    const value = args[args.length - 1];
-    
-    const key = keys.shift();
-    const redisKey = this.name + ":" + key;
-    
-    if (keys.length === 0) {
-      // Direct set
-      if (value === undefined) {
-        await this.client.del(redisKey);
-      } else {
-        await this.client.set(redisKey, JSON.stringify(value));
-      }
-    } else {
-      // Nested set - serialize operations on same key to prevent race conditions
-      const releaseLock = await this._acquireLock(redisKey);
-      
-      try {
-        const current = await this.client.get(redisKey);
-        let data = current ? JSON.parse(current) : {};
-        
-        if (typeof data !== 'object' || Array.isArray(data)) {
-          data = {};
-        }
-        
-        // Navigate and set nested value
-        let current_obj = data;
-        for (let i = 0; i < keys.length - 1; i++) {
-          const pathKey = keys[i];
-          if (!current_obj[pathKey] || typeof current_obj[pathKey] !== 'object') {
-            current_obj[pathKey] = {};
-          }
-          current_obj = current_obj[pathKey];
-        }
-        
-        const lastKey = keys[keys.length - 1];
-        if (value === undefined) {
-          delete current_obj[lastKey];
-        } else {
-          current_obj[lastKey] = value;
-        }
-        
-        await this.client.set(redisKey, JSON.stringify(data));
-      } finally {
-        releaseLock();
-      }
-    }
-    
-    return args.slice(0, -1);
+    const value = args.pop();
+    if (args.length > 1) return this._mutate(args, () => value, true);
+
+    const key = this.name + ':' + args[0];
+    await this._queueWrite(key, () => value === undefined
+      ? this.client.del(key)
+      : this.client.set(key, JSON.stringify(value)));
+    return args;
   }
-  
+
   async inc(...args) {
-    const i = args.pop();
-    const key = args.shift();
-    
-    if (args.length === 0) {
-      // Direct increment on root level
-      const redisKey = this.name + ":" + key;
-      const value = await this.client.get(redisKey);
-      const num = value ? JSON.parse(value) : 0;
-      await this.client.set(redisKey, JSON.stringify(num + i));
-      return [key];
-    } else {
-      // Nested increment
-      args.unshift(key);
-      return this.upd(...args, n => (n || 0) + i);
-    }
+    const amount = args.pop();
+    if (args.length > 1) return this._mutate(args, n => (n ?? 0) + amount, true);
+    const key = this.name + ':' + args[0];
+    await this._queueWrite(key, () => this.client.incrByFloat(key, amount));
+    return args;
   }
-  
+
   async dec(...args) {
-    const i = args.pop();
-    args.push(-i);
-    return this.inc(...args);
+    const amount = args.pop();
+    return this.inc(...args, -amount);
   }
-  
+
   async del(...args) {
     if (args.length === 0) {
-      for (let key of await this._zeroKeys()) {
-        await this.del(key);
-      }
+      for (const key of await this._zeroKeys()) await this.del(key);
       return;
     }
-    
-    const key = args.shift();
-    const redisKey = this.name + ":" + key;
-    
-    if (args.length === 0) {
-      // Delete entire key
-      await this.client.del(redisKey);
-    } else {
-      // Delete nested path
-      let data = await this.get(key);
-      if (data === null) return [key, ...args];
-      
-      // Navigate and delete nested value
-      let current = data;
-      for (let i = 0; i < args.length - 1; i++) {
-        const pathKey = args[i];
-        if (!current[pathKey]) return [key, ...args];
-        current = current[pathKey];
-      }
-      
-      const lastKey = args[args.length - 1];
-      // Array indices are spliced so the array shrinks instead of keeping a
-      // hole that JSON.stringify renders as null.
-      if (removeKey(current, lastKey)) {
-        await this.client.set(redisKey, JSON.stringify(data));
-      }
+    const key = this.name + ':' + args[0];
+    if (args.length === 1) {
+      await this._queueWrite(key, () => this.client.del(key));
+      return [args[0]];
     }
-    
-    return [key, ...args];
+    await this._queueWrite(key, () => this._updateKey(key, data => {
+      let parent = data;
+      for (const segment of args.slice(1, -1)) {
+        if (parent == null || !Object.hasOwn(parent, segment)) return UNCHANGED;
+        parent = parent[segment];
+      }
+      return removeKey(parent, args.at(-1)) ? data : UNCHANGED;
+    }, true));
+    return args;
   }
-  
+
   async add(...keys) {
     const value = keys.pop();
     const id = this.nanoid();
@@ -207,7 +174,7 @@ export class RedisDriver extends DeepBaseDriver {
   
   async upd(...args) {
     const func = args.pop();
-    return this.set(...args, func(await this.get(...args)));
+    return this._mutate(args, func, false);
   }
 
   async first(...args) {

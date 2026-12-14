@@ -25,6 +25,8 @@ export class JsonDriver extends DeepBaseDriver {
     
     this.name = name || "default";
     this.path = path;
+    this._supportsRootReplacement = true;
+    this._directSerialization = !stringify && !parse && !encodeForMemory && !decodeFromMemory;
     this.stringify = stringify || ((obj) => JSON.stringify(obj, null, 4));
     this.parse = parse || JSON.parse;
     this.multiProcess = multiProcess || false;
@@ -85,7 +87,6 @@ export class JsonDriver extends DeepBaseDriver {
       return this._disposePromise;
     }
     await this._operationQueue;
-    await this._saveToFile();
     this._connected = false;
   }
   
@@ -114,24 +115,9 @@ export class JsonDriver extends DeepBaseDriver {
   }
   
   async set(...args) {
-    return this._queueOperation(async () => {
-      if (args.length < 2) {
-        const value = this._encodeForMemory(args[0], []);
-        this.obj = value;
-        await this._saveToFile();
-        return [];
-      }
-      
-      const keys = args.slice(0, -1);
-      const value = this._encodeForMemory(args[args.length - 1], keys);
-      
-      // Make a copy to avoid modifying the original array
-      this._setRecursive(this.obj, keys.slice(), value);
-      await this._saveToFile();
-      return keys;
-    });
+    return this._queueOperation(() => this._setInternal(...args));
   }
-  
+
   async del(...keys) {
     return this._queueOperation(async () => {
       if (keys.length === 0) {
@@ -222,8 +208,8 @@ export class JsonDriver extends DeepBaseDriver {
   async _setInternal(...args) {
     if (args.length < 2) {
       const value = this._encodeForMemory(args[0], []);
+      await this._saveToFile(value);
       this.obj = value;
-      await this._saveToFile();
       return [];
     }
     
@@ -291,9 +277,6 @@ export class JsonDriver extends DeepBaseDriver {
     this._disposePromise = (async () => {
       try {
         await this._operationQueue;
-        if (this._connected) {
-          await this._saveToFile();
-        }
         this._connected = false;
 
         if (clearMemory) {
@@ -334,8 +317,9 @@ export class JsonDriver extends DeepBaseDriver {
     return this.decodeFromMemory(this._clone(value), path.map(String));
   }
 
-  _serializeMemory() {
-    return this.stringify(this._decodeFromMemory(this.obj, []));
+  _serializeMemory(value = this.obj) {
+    if (this._directSerialization) return this.stringify(value);
+    return this.stringify(this._decodeFromMemory(value, []));
   }
   
   _setRecursive(obj, keys, value) {
@@ -366,8 +350,8 @@ export class JsonDriver extends DeepBaseDriver {
     return this._getRecursive(obj[key], keys);
   }
   
-  async _saveToFile() {
-    const serializedData = this._serializeMemory();
+  async _saveToFile(value = this.obj) {
+    const serializedData = this._serializeMemory(value);
     if (this.multiProcess) {
       // Sync write ensures data is on disk before lock release
       fs.writeFileSync(this.fileName, serializedData);

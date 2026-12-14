@@ -1,5 +1,42 @@
 import assert from 'node:assert/strict';
 
+export const storedRowScenarios = [
+  {
+    title: 'preserves array siblings during indexed writes and nested deletes',
+    async run(db) {
+      await db.set('list', ['a', 'b', 'c']);
+      await db.set('list', 1, { counts: [2, 5], note: 'remove' });
+      await db.inc('list', '1', 'counts', 0, 1);
+      await db.del('list', 1, 'counts', '1');
+      await db.del('list', 1, 'note');
+      const expected = ['a', { counts: [3] }, 'c'];
+      assert.deepStrictEqual(await db.get('list'), expected);
+      assert.deepStrictEqual(await db.get(), { list: expected });
+      assert.strictEqual(await db.get('list', '1', 'counts', 0), 3);
+    },
+  },
+  {
+    title: 'preserves empty objects in flattened roots and expanded parents',
+    async run(db) {
+      await db.set({ group: { empty: {} } });
+      assert.deepStrictEqual(await db.get(), { group: { empty: {} } });
+      await db.set('record', { empty: {}, n: 1 });
+      await db.set('record', 'n', 2);
+      await db.del('record', 'empty', 'missing');
+      assert.deepStrictEqual(await db.get('record'), { empty: {}, n: 2 });
+    },
+  },
+  {
+    title: 'does not resurrect a replaced scalar after deleting a child',
+    async run(db) {
+      await db.set('item', 'old');
+      await db.set('item', 'value', 'new');
+      await db.del('item', 'value');
+      assert.notStrictEqual(await db.get('item'), 'old');
+    },
+  },
+];
+
 /**
  * Canonical array contract shared by the driver test suites.
  *
@@ -8,6 +45,17 @@ import assert from 'node:assert/strict';
  * driver instead of leaving holes (rendered as null) or silently doing nothing.
  */
 export const arrayScenarios = [
+  {
+    title: 'concurrent boundary removals return each item exactly once',
+    async run(db) {
+      await db.set('queue', ['a', 'b', 'c', 'd']);
+      const values = await Promise.all([
+        db.shift('queue'), db.shift('queue'), db.pop('queue'), db.pop('queue'),
+      ]);
+      assert.deepStrictEqual(values, ['a', 'b', 'd', 'c']);
+      assert.deepStrictEqual(await db.get('queue'), []);
+    },
+  },
   {
     title: 'pop() removes the last array element',
     async run(db) {

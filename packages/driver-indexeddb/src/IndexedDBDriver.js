@@ -5,6 +5,7 @@ export class IndexedDBDriver extends DeepBaseDriver {
   
   constructor({name, version, storeName, ...opts} = {}) {
     super(opts);
+    this._supportsRootReplacement = true;
     
     this.name = name || "deepbase";
     this.version = version || 1;
@@ -96,15 +97,13 @@ export class IndexedDBDriver extends DeepBaseDriver {
         throw new Error('Database not connected. Call connect() first.');
       }
       
-      // Get root object
-      const rootObj = await this._getRoot();
-      
       if (args.length < 2) {
         // Setting the entire root
         await this._setRoot(args[0]);
         return [];
       }
       
+      const rootObj = await this._getRoot();
       const keys = args.slice(0, -1);
       const value = args[args.length - 1];
       

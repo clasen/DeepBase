@@ -32,15 +32,18 @@ export class RedisDriver extends DeepBaseDriver {
   }
   
   async connect() {
-    await this.client.connect();
+    if (this._connected) return;
+    this._connecting ??= this.client.connect().finally(() => { this._connecting = null; });
+    await this._connecting;
     this._connected = true;
   }
-  
+
   async disconnect() {
-    await this.client.disconnect();
+    if (this._connecting) await this._connecting;
+    if (this.client.isOpen) await this.client.disconnect();
     this._connected = false;
   }
-  
+
   async get(...args) {
     if (args.length === 0) {
       const dic = {};
@@ -50,24 +53,11 @@ export class RedisDriver extends DeepBaseDriver {
       return dic;
     }
     
-    const key = args.shift();
-    const pathParts = args;
-    
-    try {
-      const redisKey = this.name + ":" + key;
-      
-      // Root reads: prefer module default behavior (avoids JSONPath array-wrapping)
-      if (pathParts.length === 0) {
-        const result = await this.client.json.get(redisKey);
-        return this._unescapeObject(result);
-      }
-      
-      // Nested reads: try multiple path syntaxes for RedisJSON v1/v2 compatibility
-      const result = await this._jsonGet(redisKey, pathParts);
-      return this._unescapeObject(result);
-    } catch (error) {
-      return null;
-    }
+    const redisKey = this.name + ':' + args.shift();
+    const value = args.length === 0
+      ? await this.client.json.get(redisKey)
+      : await this._jsonGet(redisKey, args);
+    return this._unescapeObject(value);
   }
 
   /**
@@ -187,10 +177,11 @@ export class RedisDriver extends DeepBaseDriver {
   async _jsonGet(redisKey, parts) {
     const paths = this._candidatePaths(parts);
     let lastErr;
-    
+    let answered = false;
     for (const path of paths) {
       try {
         const result = await this.client.json.get(redisKey, { path });
+        answered = true;
         
         // RedisJSON v2 JSONPath returns the list of matches: an empty list, and
         // the bare nil of a legacy path, both mean "no match for this syntax".
@@ -207,7 +198,7 @@ export class RedisDriver extends DeepBaseDriver {
     }
     
     // If all syntaxes returned "no matches", behave like not-found
-    if (lastErr) throw lastErr;
+    if (!answered && lastErr) throw lastErr;
     return null;
   }
   

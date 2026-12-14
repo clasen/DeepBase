@@ -26,12 +26,11 @@ function withTimeout(promise, ms, operation = 'operation') {
     return promise;
   }
   
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => 
-      setTimeout(() => reject(new Error(`${operation} timed out after ${ms}ms`)), ms)
-    )
-  ]);
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${operation} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 /**
@@ -80,7 +79,7 @@ export class DeepBase {
     this._pluginsLocked = false;
     this._schema = schema === undefined ? null : compileSchema(schema);
     this.schema = this._schema ? cloneData(this._schema.publicSchema) : null;
-    if (this._schema) this._schemaMutationQueue = Promise.resolve();
+    this._mutationQueue = Promise.resolve();
     
     this.opts = {
       writeAll: writeAll !== false, // Write to all drivers by default
@@ -385,10 +384,10 @@ export class DeepBase {
     );
   }
 
-  async _runSchemaMutation(operationName, operation) {
+  async _runQueuedMutation(operationName, operation) {
     await this._ensureConnected();
-    const result = this._schemaMutationQueue.then(operation, operation);
-    this._schemaMutationQueue = result.then(
+    const result = this._mutationQueue.then(operation, operation);
+    this._mutationQueue = result.then(
       () => undefined,
       () => undefined,
     );
@@ -425,7 +424,7 @@ export class DeepBase {
   
   async set(...args) {
     if (this._schema) {
-      return this._runSchemaMutation('set()', async () => {
+      return this._runQueuedMutation('set()', async () => {
         if (args.length === 0) throw new Error('set() requires at least one argument');
         const path = args.slice(0, -1);
         const before = await this._readFromDrivers('get', []);
@@ -439,7 +438,7 @@ export class DeepBase {
   
   async del(...args) {
     if (this._schema) {
-      return this._runSchemaMutation('del()', async () => {
+      return this._runQueuedMutation('del()', async () => {
         const before = await this._readFromDrivers('get', []);
         const after = deleteAtPath(before, args);
         this._assertSchemaMutation('del()', args, before, after);
@@ -451,7 +450,7 @@ export class DeepBase {
   
   async inc(...args) {
     if (this._schema) {
-      return this._runSchemaMutation('inc()', async () => {
+      return this._runQueuedMutation('inc()', async () => {
         const path = args.slice(0, -1);
         const before = await this._readFromDrivers('get', []);
         const after = setAtPath(before, path, getAtPath(before, path) + args.at(-1));
@@ -464,7 +463,7 @@ export class DeepBase {
   
   async dec(...args) {
     if (this._schema) {
-      return this._runSchemaMutation('dec()', async () => {
+      return this._runQueuedMutation('dec()', async () => {
         const path = args.slice(0, -1);
         const before = await this._readFromDrivers('get', []);
         const after = setAtPath(before, path, getAtPath(before, path) - args.at(-1));
@@ -477,7 +476,7 @@ export class DeepBase {
   
   async add(...args) {
     if (this._schema) {
-      return this._runSchemaMutation('add()', async () => {
+      return this._runQueuedMutation('add()', async () => {
         const value = args.at(-1);
         const parentPath = args.slice(0, -1);
         const id = this.drivers[0].nanoid();
@@ -509,7 +508,7 @@ export class DeepBase {
   
   async upd(...args) {
     if (this._schema) {
-      return this._runSchemaMutation('upd()', async () => {
+      return this._runQueuedMutation('upd()', async () => {
         const update = args.at(-1);
         const path = args.slice(0, -1);
         if (typeof update !== 'function') throw new TypeError('upd() requires an update function');
@@ -532,54 +531,24 @@ export class DeepBase {
   }
   
   async pop(...args) {
-    if (this._schema) return this._removeSchemaBoundary('pop()', 'last', args);
-    await this._ensureConnected();
-    
-    const operation = async () => {
-      const lastKey = await this.last(...args);
-
-      if (lastKey === undefined) {
-        return undefined;
-      }
-
-      const value = await this.get(...args, lastKey);
-      await this.del(...args, lastKey);
-      
-      return value;
-    };
-    
-    return withTimeout(operation(), this.opts.writeTimeout, 'pop()');
+    return this._removeBoundary('pop()', 'last', args);
   }
-  
+
   async shift(...args) {
-    if (this._schema) return this._removeSchemaBoundary('shift()', 'first', args);
-    await this._ensureConnected();
-    
-    const operation = async () => {
-      const firstKey = await this.first(...args);
-
-      if (firstKey === undefined) {
-        return undefined;
-      }
-
-      const value = await this.get(...args, firstKey);
-      await this.del(...args, firstKey);
-      
-      return value;
-    };
-    
-    return withTimeout(operation(), this.opts.writeTimeout, 'shift()');
+    return this._removeBoundary('shift()', 'first', args);
   }
 
-  async _removeSchemaBoundary(operationName, boundaryMethod, path) {
-    return this._runSchemaMutation(operationName, async () => {
-      const key = await this._readFromDrivers(boundaryMethod, path);
+  async _removeBoundary(operationName, boundaryMethod, path) {
+    return this._runQueuedMutation(operationName, async () => {
+      const key = await this._runReadOperation(boundaryMethod + '()', boundaryMethod, path);
       if (key === undefined) return undefined;
       const itemPath = [...path, key];
-      const value = await this._readFromDrivers('get', itemPath);
-      const before = await this._readFromDrivers('get', []);
-      const after = deleteAtPath(before, itemPath);
-      this._assertSchemaMutation(operationName, itemPath, before, after);
+      const value = await this.get(...itemPath);
+      if (this._schema) {
+        const before = await this._readFromDrivers('get', []);
+        const after = deleteAtPath(before, itemPath);
+        this._assertSchemaMutation(operationName, itemPath, before, after);
+      }
       await this._writeToDrivers('del', itemPath);
       return value;
     });
@@ -656,58 +625,53 @@ export class DeepBase {
     const sourceDriver = this.drivers[fromIndex];
     const targetDriver = this.drivers[toIndex];
     
-    const options = {
-      clear: opts.clear !== false, // Clear target before migration
-      batchSize: opts.batchSize || 100,
-      onProgress: opts.onProgress || (() => {}),
-      ...opts
-    };
-    
-    // Clear target if requested
-    if (options.clear) {
-      await targetDriver.del();
+    if (sourceDriver === targetDriver) {
+      throw new Error('Cannot migrate to the same driver');
     }
-    
-    // Get all data from source
+
+    const { clear = true, batchSize = 100, onProgress } = opts;
     const sourceData = await sourceDriver.get();
-    
-    if (!sourceData || typeof sourceData !== 'object') {
+    if (sourceData === null || typeof sourceData !== 'object') {
       return { migrated: 0, errors: 0 };
     }
-    
-    // Migrate data recursively
-    let migrated = 0;
-    let errors = 0;
-    
-    async function migrateObject(obj, path = []) {
-      const entries = Object.entries(obj);
-      
-      for (const [key, value] of entries) {
-        const currentPath = [...path, key];
-        
-        try {
-          if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-            // If it's an object, recurse
-            await migrateObject(value, currentPath);
-          } else {
-            // Write leaf value
-            await targetDriver.set(...currentPath, value);
-            migrated++;
-            
-            // Progress callback
-            if (migrated % options.batchSize === 0) {
-              options.onProgress({ migrated, errors, current: currentPath.join('.') });
-            }
-          }
-        } catch (error) {
-          errors++;
-          console.error(`❌ Error migrating ${currentPath.join('.')}: ${error.message}`);
+
+    function* leaves(obj, path = []) {
+      for (const [key, value] of Object.entries(obj)) {
+        const current = [...path, key];
+        if (value !== null && typeof value === 'object' && !Array.isArray(value)
+          && Object.keys(value).length > 0) {
+          yield* leaves(value, current);
+        } else {
+          yield [current, value];
         }
       }
     }
-    
-    await migrateObject(sourceData);
-    
+
+    // A root replacement commits before any progress is reported.
+    const replace = clear && targetDriver._supportsRootReplacement;
+    if (replace) await targetDriver.set(sourceData);
+    else if (clear) await targetDriver.del();
+
+    let migrated = 0;
+    let errors = 0;
+    for (const [path, value] of leaves(sourceData)) {
+      if (!replace) {
+        try {
+          // An empty collection fills a missing path but never clears a merge target.
+          if (!clear && value !== null && typeof value === 'object' && !Array.isArray(value)
+            && await targetDriver.get(...path) != null) continue;
+          await targetDriver.set(...path, value);
+        } catch (error) {
+          errors++;
+          console.error(`Error migrating ${path.join('.')}: ${error.message}`);
+          continue;
+        }
+      }
+      migrated++;
+      if (onProgress && migrated % batchSize === 0) {
+        onProgress({ migrated, errors, current: path.join('.') });
+      }
+    }
     return { migrated, errors };
   }
   

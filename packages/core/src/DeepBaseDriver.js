@@ -1,4 +1,5 @@
 import { customAlphabet } from 'nanoid';
+import { getAtPath, removeKey, setAtPath } from './schema.js';
 
 export class DeepBaseDriver {
   constructor({nidAlphabet, nidLength, ...opts} = {}) {
@@ -104,6 +105,28 @@ export class DeepBaseDriver {
     return k.length;
   }
   
+  _flattenObject(obj, prefix = '', entries = []) {
+    for (const [key, value] of Object.entries(obj)) {
+      const escaped = this._escapeDots(key);
+      const fullKey = prefix ? `${prefix}.${escaped}` : escaped;
+      if (value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length) {
+        this._flattenObject(value, fullKey, entries);
+      } else {
+        entries.push([fullKey, value]);
+      }
+    }
+    return entries;
+  }
+
+  // Row-based drivers store an entire array in one JSON value.
+  _editArrayRow(array, path, jsonValue) {
+    if (jsonValue === null) {
+      const parent = getAtPath(array, path.slice(0, -1));
+      return removeKey(parent, path.at(-1)) ? JSON.stringify(array) : null;
+    }
+    return JSON.stringify(setAtPath(array, path, JSON.parse(jsonValue)));
+  }
+
   /**
    * Escape special characters in a key component
    * Escapes backslashes first, then dots

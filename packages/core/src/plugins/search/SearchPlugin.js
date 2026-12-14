@@ -45,6 +45,10 @@ function readTexts(record, field) {
   return [];
 }
 
+function compareHits(left, right) {
+  return right.score - left.score || (left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
+}
+
 class SearchIndex {
   constructor(name, { path, fields = [], tags = [] }) {
     this.name = name;
@@ -67,17 +71,26 @@ class SearchIndex {
 
   reset() {
     this.postings = new Map();
+    this.vocabulary = null;
     this.tagPostings = new Map([...this.tagFields.keys()].map((field) => [field, new Map()]));
     this.documents = new Map();
     this.totalLength = 0;
   }
 
-  invalidate(path) {
+  invalidate(path, deleting) {
     const shared = Math.min(path.length, this.path.length);
     for (let index = 0; index < shared; index++) {
-      if (String(path[index]) !== this.path[index]) return;
+      const segment = String(path[index]);
+      if (segment === this.path[index]) continue;
+      // Deleting a preceding array element can move the collection itself.
+      if (deleting && index === path.length - 1 && /^\d+$/.test(segment)
+        && /^\d+$/.test(this.path[index]) && Number(segment) < Number(this.path[index])) {
+        this.stale = true;
+      }
+      return;
     }
-    if (path.length <= this.path.length) {
+    if (path.length <= this.path.length
+      || (deleting && path.length === this.path.length + 1 && this.isArray !== false)) {
       this.stale = true;
     } else {
       this.dirty.add(String(path[this.path.length]));
@@ -90,7 +103,10 @@ class SearchIndex {
     for (const term of document.terms.keys()) {
       const posting = this.postings.get(term);
       posting.delete(key);
-      if (posting.size === 0) this.postings.delete(term);
+      if (posting.size === 0) {
+        this.postings.delete(term);
+        this.vocabulary = null;
+      }
     }
     for (const [field, values] of document.tags) {
       const postings = this.tagPostings.get(field);
@@ -124,7 +140,10 @@ class SearchIndex {
     if (length === 0 && tags.size === 0) return;
 
     for (const [term, frequency] of terms) {
-      if (!this.postings.has(term)) this.postings.set(term, new Map());
+      if (!this.postings.has(term)) {
+        this.postings.set(term, new Map());
+        this.vocabulary = null;
+      }
       this.postings.get(term).set(key, frequency);
     }
     for (const [field, values] of tags) {
@@ -155,6 +174,7 @@ class SearchIndex {
   async refresh(db) {
     if (this.stale) {
       this.stale = false;
+      this.isArray = undefined;
       this.dirty.clear();
       let collection;
       try {
@@ -164,6 +184,7 @@ class SearchIndex {
         throw error;
       }
       this.reset();
+      this.isArray = Array.isArray(collection);
       if (collection !== null && typeof collection === 'object') {
         for (const [key, record] of Object.entries(collection)) this.add(key, record);
       }
@@ -188,31 +209,40 @@ class SearchIndex {
 
   expand(term, prefix) {
     if (!prefix) return this.postings.has(term) ? [term] : [];
-    return [...this.postings.keys()].filter((candidate) => candidate.startsWith(term));
+    const words = this.vocabulary ??= [...this.postings.keys()].sort();
+    let low = 0;
+    let high = words.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (words[mid] < term) low = mid + 1;
+      else high = mid;
+    }
+    let end = low;
+    while (end < words.length && words[end].startsWith(term)) end++;
+    return words.slice(low, end);
   }
 
   score(text, { limit, prefix = false, tags = {} }) {
+    if (limit === 0) return [];
     const tokens = tokenize(text);
     const candidates = this.matchTags(tags);
-    let scores;
-    if (tokens.length > 0) {
-      scores = this.textScores(tokens, prefix);
-      if (candidates !== null) {
-        for (const key of scores.keys()) if (!candidates.has(key)) scores.delete(key);
+    if (candidates?.size === 0 || (!tokens.length && !candidates)) return [];
+    const scores = tokens.length ? this.textScores(tokens, prefix, candidates) : null;
+    const hits = [];
+    for (const key of scores ? scores.keys() : candidates) {
+      hits.push({ key, score: scores ? scores.get(key) : 0 });
+      // Discard the lower half in batches, bounding the sort and allocation.
+      if (limit !== undefined && hits.length === 2 * limit) {
+        hits.sort(compareHits);
+        hits.length = limit;
       }
-    } else if (candidates !== null) {
-      scores = new Map([...candidates].map((key) => [key, 0]));
-    } else {
-      return [];
     }
-
-    const hits = [...scores]
-      .map(([key, score]) => ({ key, path: [...this.path, key], score }))
-      .sort((left, right) => right.score - left.score || (left.key < right.key ? -1 : 1));
-    return limit === undefined ? hits : hits.slice(0, limit);
+    hits.sort(compareHits);
+    if (limit !== undefined && hits.length > limit) hits.length = limit;
+    return hits.map(({ key, score }) => ({ key, path: [...this.path, key], score }));
   }
 
-  textScores(tokens, prefix) {
+  textScores(tokens, prefix, candidates) {
     const prefixTerm = prefix ? tokens.at(-1) : undefined;
     const terms = [...new Set(tokens)];
     if (this.documents.size === 0) return new Map();
@@ -222,12 +252,18 @@ class SearchIndex {
     let scores = null;
 
     for (const term of terms) {
+      if (scores?.size === 0) break;
+      const allowed = scores ?? candidates;
       const termScores = new Map();
       const expansions = this.expand(term, term === prefixTerm);
       for (const expansion of expansions) {
         const posting = this.postings.get(expansion);
         const idf = Math.log(1 + (count - posting.size + 0.5) / (posting.size + 0.5));
-        for (const [key, frequency] of posting) {
+        const keys = allowed && allowed.size < posting.size ? allowed.keys() : posting.keys();
+        for (const key of keys) {
+          if (allowed && !allowed.has(key)) continue;
+          const frequency = posting.get(key);
+          if (frequency === undefined) continue;
           const length = this.documents.get(key).length;
           const weight = idf * (frequency * (BM25_K1 + 1))
             / (frequency + BM25_K1 * (1 - BM25_B + BM25_B * length / averageLength));
@@ -287,7 +323,7 @@ export class SearchPlugin {
     try {
       return await next();
     } finally {
-      for (const index of this._indexes.values()) index.invalidate(path);
+      for (const index of this._indexes.values()) index.invalidate(path, context.operation === 'del');
     }
   }
 

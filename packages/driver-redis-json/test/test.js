@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import assert from 'assert';
 import { DeepBase } from '../../core/src/index.js';
 import { arrayScenarios } from '../../core/test/array-scenario.js';
@@ -6,6 +7,7 @@ import { RedisDriver } from '../src/RedisDriver.js';
 
 describe('RedisDriver', function() {
   let db;
+  const prefix = 'deepbase_test_' + randomUUID();
   let testCounter = 0;
   let redisAvailable = true;
   let redisSkipReason = '';
@@ -16,7 +18,7 @@ describe('RedisDriver', function() {
   before(async function() {
     const probeDb = new DeepBase(new RedisDriver({
       url: 'redis://localhost:6379',
-      prefix: '__availability_probe__'
+      prefix
     }));
 
     try {
@@ -28,7 +30,7 @@ describe('RedisDriver', function() {
 
     if (redisAvailable) {
       // Plain Redis accepts the connection but rejects JSON.* commands.
-      const probeKey = '__availability_probe__:json_probe';
+      const probeKey = prefix + ':json_probe';
       const client = probeDb.getDriver(0).client;
       try {
         await client.json.set(probeKey, '$', { probe: true });
@@ -65,7 +67,7 @@ describe('RedisDriver', function() {
     testCounter++;
     db = new DeepBase(new RedisDriver({ 
       url: 'redis://localhost:6379',
-      prefix: `test_${testCounter}`
+      prefix: `${prefix}_${testCounter}`
     }));
     
     try {
@@ -83,6 +85,26 @@ describe('RedisDriver', function() {
       } catch (error) {
         // Ignore cleanup errors
       }
+    }
+  });
+
+  it('falls back on read errors and reconnects after disconnect', async function() {
+    const driver = db.getDriver();
+    await db.set('key', 'primary');
+    await db.disconnect();
+    assert.strictEqual(await db.get('key'), 'primary');
+    const backup = new RedisDriver({ url: driver.url, prefix: driver.name + '_backup' });
+    const pair = new DeepBase([driver, backup], { lazyConnect: false });
+    await backup.connect();
+    try {
+      await backup.set('key', 'secondary');
+      await driver.disconnect();
+      assert.strictEqual(await pair.get('key'), 'secondary');
+      await assert.rejects(driver.get('key', 'nested'));
+    } finally {
+      await backup.del();
+      await backup.disconnect();
+      await driver.connect();
     }
   });
 

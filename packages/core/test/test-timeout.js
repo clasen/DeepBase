@@ -1,11 +1,17 @@
 import { DeepBase } from '../src/index.js';
 import { JsonDriver } from '../../driver-json/src/index.js';
 import assert from 'assert';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const path = mkdtempSync(join(tmpdir(), 'deepbase-timeout-'));
+process.on('exit', () => rmSync(path, { recursive: true, force: true }));
 
 // Slow driver that delays operations
 class SlowDriver extends JsonDriver {
   constructor(opts = {}) {
-    super(opts);
+    super({ ...opts, path });
     this.delay = opts.delay || 1000;
   }
 
@@ -154,10 +160,10 @@ async function testTimeouts() {
   const writeOps = [
     { name: 'set', fn: () => db6.set('test', 'value') },
     { name: 'del', fn: () => db6.del('test') },
-    { name: 'inc', fn: () => db6.inc('counter') },
-    { name: 'dec', fn: () => db6.dec('counter') },
+    { name: 'inc', fn: () => db6.inc('counter', 1) },
+    { name: 'dec', fn: () => db6.dec('counter', 1) },
     { name: 'add', fn: () => db6.add('items', 'item') },
-    { name: 'upd', fn: () => db6.upd('obj', 'key', 'value') }
+    { name: 'upd', fn: () => db6.upd('obj', 'key', () => 'value') }
   ];
   
   for (const op of writeOps) {

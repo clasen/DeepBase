@@ -177,6 +177,7 @@
         { name: 'Query order, skip and take', fn: testQueryOrderAndPagination },
         { name: 'Query select and terminals', fn: testQuerySelectAndTerminals },
         { name: 'Query missing path and invalid target', fn: testQueryValidation },
+        { name: 'Replace root during migration', fn: testMigration },
         { name: 'Disconnect', fn: testDisconnect }
       ];
 
@@ -593,6 +594,23 @@
 
         return 'Missing paths, invalid targets and the root query matched the shared fixture';
       });
+    }
+
+    async function testMigration() {
+      const source = new IndexedDBDriver({ name: 'deepbase-test-source' });
+      const migration = new DeepBase([source, db.getDriver()]);
+      try {
+        await migration.connect();
+        const data = { group: { empty: {}, posts: [1, 2] } };
+        await source.set(data);
+        const result = await migration.migrate();
+        if (result.migrated !== 2 || result.errors || JSON.stringify(await db.get()) !== JSON.stringify(data)) {
+          throw new Error('Migration did not preserve the source document');
+        }
+        return 'Replaced the previous root and preserved empty objects';
+      } finally {
+        await source.disconnect();
+      }
     }
 
     async function testDisconnect() {

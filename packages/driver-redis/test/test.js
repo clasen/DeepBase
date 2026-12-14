@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import assert from 'assert';
 import { DeepBase } from '../../core/src/index.js';
 import { arrayScenarios } from '../../core/test/array-scenario.js';
@@ -6,6 +7,7 @@ import { RedisDriver } from '../src/RedisDriver.js';
 
 describe('RedisDriver', function() {
   let db;
+  const prefix = 'deepbase_test_' + randomUUID();
   let testCounter = 0;
   let redisAvailable = true;
   let redisSkipReason = '';
@@ -16,7 +18,7 @@ describe('RedisDriver', function() {
   before(async function() {
     const probeDb = new DeepBase(new RedisDriver({
       url: 'redis://localhost:6379',
-      prefix: '__availability_probe__'
+      prefix
     }));
 
     try {
@@ -38,7 +40,7 @@ describe('RedisDriver', function() {
     testCounter++;
     db = new DeepBase(new RedisDriver({ 
       url: 'redis://localhost:6379',
-      prefix: `test_${testCounter}`
+      prefix: `${prefix}_${testCounter}`
     }));
     
     try {
@@ -56,6 +58,26 @@ describe('RedisDriver', function() {
       } catch (error) {
         // Ignore cleanup errors
       }
+    }
+  });
+
+  it('falls back on read errors and reconnects after disconnect', async function() {
+    const driver = db.getDriver();
+    await db.set('key', 'primary');
+    await db.disconnect();
+    assert.strictEqual(await db.get('key'), 'primary');
+    const backup = new RedisDriver({ url: driver.url, prefix: driver.name + '_backup' });
+    const pair = new DeepBase([driver, backup], { lazyConnect: false });
+    await backup.connect();
+    try {
+      await backup.set('key', 'secondary');
+      await driver.disconnect();
+      assert.strictEqual(await pair.get('key'), 'secondary');
+      await assert.rejects(driver.get('key', 'nested'));
+    } finally {
+      await backup.del();
+      await backup.disconnect();
+      await driver.connect();
     }
   });
 
@@ -406,6 +428,32 @@ describe('RedisDriver', function() {
       const obj = await db.get('key', 'obj');
       assert.deepStrictEqual(obj, { new: 'value' });
     });
+  });
+
+  it('preserves concurrent root and nested increments and updates', async function() {
+    await db.set('counter', 0);
+    await db.set('record', { n: 0, other: 0 });
+    await Promise.all(Array.from({ length: 100 }, () => db.inc('counter', 1)));
+    assert.strictEqual(await db.get('counter'), 100);
+    await Promise.all(Array.from({ length: 20 }, () => db.inc('record', 'n', 1)));
+    await Promise.all(Array.from({ length: 20 }, () => db.upd('record', 'other', n => n + 1)));
+    assert.deepStrictEqual(await db.get('record'), { n: 20, other: 20 });
+  });
+
+  it('handles conflicting clients without losing nested increments or creating deleted keys', async function() {
+    const driver = db.getDriver();
+    const peer = new RedisDriver({ url: driver.url, name: driver.name });
+    await peer.connect();
+    try {
+      await db.del('missing', 'field');
+      assert.deepStrictEqual(await db.get(), {});
+      await db.set('doc', { count: 0 });
+      await Promise.all(Array.from({ length: 30 }, (_, i) =>
+        (i % 2 ? db : peer).inc('doc', 'count', 1)));
+      assert.strictEqual(await db.get('doc', 'count'), 30);
+    } finally {
+      await peer.disconnect();
+    }
   });
 
   describe('Performance', function() {

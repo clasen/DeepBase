@@ -9,6 +9,21 @@ import { resolvePath } from '../src/path.js';
 
 const require = createRequire(import.meta.url);
 
+describe('Operation timeouts', function() {
+  it('releases timers on success and rejection', async function() {
+    const driver = new MockDriver();
+    const db = new DeepBase(driver, { timeout: 1000 });
+    const timers = () => process.getActiveResourcesInfo().filter(type => type === 'Timeout').length;
+    await db.connect();
+    const before = timers();
+    await db.set('key', 'value');
+    await db.get('key');
+    driver.get = async () => { throw new Error('read failed'); };
+    await assert.rejects(db.get('key'), /read failed/);
+    assert.strictEqual(timers(), before);
+  });
+});
+
 describe('resolvePath', function() {
   it('resolves a path from the application module instead of process.cwd()', function() {
     const expected = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data');
@@ -901,6 +916,34 @@ describe('DeepBase Core', function() {
       driver2 = new MockDriver({ name: 'target' });
       db = new DeepBase([driver1, driver2]);
       await db.connect();
+    });
+
+    it('keeps the target intact on source failure and rejects self-migration', async function() {
+      await driver2.set('existing', 42);
+      await assert.rejects(db.migrate(1, 1), /same driver/);
+      await assert.rejects(new DeepBase([driver2, driver2]).migrate(), /same driver/);
+      driver1.get = async () => { throw new Error('source failed'); };
+      await assert.rejects(db.migrate(), /source failed/);
+      assert.deepStrictEqual(await driver2.get(), { existing: 42 });
+    });
+
+    it('preserves empty objects and progress during a merge', async function() {
+      await driver1.set({ users: { alice: {}, bob: { active: true } } });
+      await driver2.set('existing', 42);
+      const events = [];
+      const result = await db.migrate(0, 1, {
+        clear: false, batchSize: 1, onProgress: event => events.push(event),
+      });
+      assert.deepStrictEqual(result, { migrated: 2, errors: 0 });
+      assert.deepStrictEqual(events.map(event => event.current), ['users.alice', 'users.bob.active']);
+      assert.deepStrictEqual(await driver2.get(), { existing: 42, ...await driver1.get() });
+    });
+
+    it('keeps existing fields when merging an empty object', async function() {
+      await driver1.set('users', {});
+      await driver2.set('users', 'alice', { active: true });
+      await db.migrate(0, 1, { clear: false });
+      assert.deepStrictEqual(await driver2.get('users'), { alice: { active: true } });
     });
 
     it('should migrate data from one driver to another', async function() {
