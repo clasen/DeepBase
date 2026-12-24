@@ -360,6 +360,17 @@ describe('JsonDriver', function() {
       assert.strictEqual(persisted.second, 2);
     });
 
+    it('ignores a temp file left behind by an interrupted write', async function() {
+      const driver = db.getDriver(0);
+      fs.chmodSync(driver.fileName, 0o600);
+      const tempFile = path.join(testDataPath, `.~${path.basename(driver.fileName)}`);
+      fs.writeFileSync(tempFile, '{"trunc', { mode: 0o444 });
+
+      await db.set('value', 1);
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(driver.fileName, 'utf8')), { value: 1 });
+      assert.strictEqual(fs.statSync(driver.fileName).mode & 0o777, 0o600);
+    });
+
     const mutations = {
       'set() on an existing key': () => db.set('users', 'a', { age: 9 }),
       'set() on a new nested path': () => db.set('new', 'deep', 'path', 1),
@@ -902,6 +913,28 @@ describe('JsonDriver', function() {
         assert.strictEqual(JSON.parse(fs.readFileSync(driver.fileName)).counter, 1);
       });
     }
+
+    it('replaces the file instead of overwriting it in place', async function() {
+      const driver = new JsonDriver({ name: 'mp-atomic', path: testDataPath, multiProcess: true });
+      await driver.connect();
+      await driver.set('value', 1);
+      const openedBefore = path.join(testDataPath, 'opened-before');
+      fs.linkSync(driver.fileName, openedBefore);
+
+      await driver.set('value', 2);
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(openedBefore, 'utf8')), { value: 1 });
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(driver.fileName, 'utf8')), { value: 2 });
+      await driver.dispose();
+    });
+
+    it('keeps a private file private after writing', async function() {
+      const driver = new JsonDriver({ name: 'mp-private', path: testDataPath, multiProcess: true });
+      await driver.connect();
+      fs.chmodSync(driver.fileName, 0o600);
+      await driver.set('secret', 1);
+      assert.strictEqual(fs.statSync(driver.fileName).mode & 0o777, 0o600);
+      await driver.dispose();
+    });
 
     it('getSync throws in multiProcess mode', async function() {
       const driver = new JsonDriver({ name: 'mp-getSync', path: multiProcessPath, multiProcess: true });

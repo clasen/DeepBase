@@ -401,16 +401,15 @@ export class JsonDriver extends DeepBaseDriver {
   
   async _saveToFile(value = this.obj) {
     const serializedData = this._serializeMemory(value);
-    if (this.multiProcess) {
-      // Sync write ensures data is on disk before lock release
-      fs.writeFileSync(this.fileName, serializedData);
-    } else {
-      // Replace atomically; _queueOperation already serializes writes to this file
-      const { dir, base } = pathModule.parse(this.fileName);
-      const tempFile = pathModule.join(dir, `.~${base}`);
-      await fs.promises.writeFile(tempFile, serializedData);
-      await fs.promises.rename(tempFile, this.fileName);
-    }
+    const { dir, base } = pathModule.parse(this.fileName);
+    const tempFile = pathModule.join(dir, `.~${base}`);
+    // The replacement must not widen the permissions of the current file
+    const mode = fs.statSync(this.fileName, { throwIfNoEntry: false })?.mode;
+    // Replace atomically; _queueOperation serializes writes, across processes in multiProcess mode.
+    // A leftover temp file would keep its own permissions, so start from a new one.
+    await fs.promises.rm(tempFile, { force: true });
+    await fs.promises.writeFile(tempFile, serializedData, { mode });
+    await fs.promises.rename(tempFile, this.fileName);
   }
 }
 
