@@ -1,6 +1,6 @@
 {
   "name": "deepbase-json",
-  "version": "4.1.5",
+  "version": "4.1.6",
   "description": "⚡ DeepBase JSON - filesystem driver",
   "type": "module",
   "main": "src/index.cjs",
@@ -17,7 +17,7 @@
     "proper-lockfile": "^4.1.2"
   },
   "peerDependencies": {
-    "deepbase": "^4.1.5"
+    "deepbase": "^4.1.6"
   },
   "scripts": {
     "test": "mocha test/test.js"
