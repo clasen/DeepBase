@@ -359,6 +359,43 @@ describe('JsonDriver', function() {
       const persisted = JSON.parse(fs.readFileSync(driver.fileName, 'utf8'));
       assert.strictEqual(persisted.second, 2);
     });
+
+    const mutations = {
+      'set() on an existing key': () => db.set('users', 'a', { age: 9 }),
+      'set() on a new nested path': () => db.set('new', 'deep', 'path', 1),
+      'set() over a primitive': () => db.set('count', 'nested', 1),
+      'set() past the end of an array': () => db.set('list', 5, 'z'),
+      'set() on the root': () => db.set({ replaced: true }),
+      'inc()': () => db.inc('count', 1),
+      'upd()': () => db.upd('users', 'b', user => ({ ...user, age: 9 })),
+      'add()': () => db.add('users', { age: 9 }),
+      'del() on the first key': () => db.del('users', 'a'),
+      'del() on an array item': () => db.del('list', 0),
+      'del() on the root': () => db.del(),
+      'shift()': () => db.shift('users'),
+      'pop()': () => db.pop('list'),
+    };
+
+    for (const [title, mutate] of Object.entries(mutations)) {
+      it(`leaves no trace of a failed ${title}`, async function() {
+        const driver = db.getDriver(0);
+        await db.set({ users: { a: { age: 1 }, b: { age: 2 } }, count: 1, list: ['x', 'y'] });
+        const before = JSON.stringify(await db.get());
+
+        fs.chmodSync(testDataPath, 0o555);
+        try {
+          await assert.rejects(mutate(), { code: 'EACCES' });
+        } finally {
+          fs.chmodSync(testDataPath, 0o755);
+        }
+        assert.strictEqual(JSON.stringify(await db.get()), before);
+
+        await db.set('later', true);
+        const { later, ...persisted } = JSON.parse(fs.readFileSync(driver.fileName, 'utf8'));
+        assert.strictEqual(later, true);
+        assert.strictEqual(JSON.stringify(persisted), before);
+      });
+    }
   });
 
   describe('Memory transforms', function() {

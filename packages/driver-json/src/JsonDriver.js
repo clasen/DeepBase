@@ -120,15 +120,17 @@ export class JsonDriver extends DeepBaseDriver {
   async del(...keys) {
     return this._queueOperation(async () => {
       if (keys.length === 0) {
+        const previous = this.obj;
         this.obj = {};
-        return this._saveToFile();
+        return this._saveOrRestore(() => { this.obj = previous; });
       }
       
       const key = keys.pop();
       const parentObj = this._getRecursive(this.obj, keys.slice());
+      const restore = this._captureRemoval(parentObj, key);
       
       if (removeKey(parentObj, key)) {
-        return this._saveToFile();
+        return this._saveOrRestore(restore);
       }
     });
   }
@@ -215,9 +217,57 @@ export class JsonDriver extends DeepBaseDriver {
     const keys = args.slice(0, -1);
     const value = this._encodeForMemory(args[args.length - 1], keys);
     
+    const restore = this._captureSet(keys);
     this._setRecursive(this.obj, keys.slice(), value);
-    await this._saveToFile();
+    await this._saveOrRestore(restore);
     return keys;
+  }
+
+  // Undoes _setRecursive, which only modifies the deepest existing object on the path
+  _captureSet(keys) {
+    let target = this.obj;
+    let depth = 0;
+    for (; depth < keys.length - 1; depth++) {
+      const child = target.hasOwnProperty(keys[depth]) ? target[keys[depth]] : undefined;
+      if (child === null || typeof child !== 'object') break;
+      target = child;
+    }
+
+    const key = keys[depth];
+    const existed = target.hasOwnProperty(key);
+    const previous = target[key];
+    const length = target.length;
+    return () => {
+      if (existed) target[key] = previous;
+      else delete target[key];
+      if (Array.isArray(target)) target.length = length;
+    };
+  }
+
+  // Undoes removeKey, keeping the key order that first(), last() and shift() rely on
+  _captureRemoval(target, key) {
+    if (target === null || typeof target !== 'object') return null;
+    const value = target[key];
+    if (Array.isArray(target)) return () => target.splice(Number(key), 0, value);
+
+    const keys = Object.keys(target);
+    return () => {
+      target[key] = value;
+      for (const next of keys.slice(keys.indexOf(String(key)) + 1)) {
+        const moved = target[next];
+        delete target[next];
+        target[next] = moved;
+      }
+    };
+  }
+
+  async _saveOrRestore(restore) {
+    try {
+      await this._saveToFile();
+    } catch (error) {
+      restore();
+      throw error;
+    }
   }
   
   // Re-read file from disk into this.obj
