@@ -1,5 +1,4 @@
 import { DeepBaseDriver, evaluateQuery, removeKey } from 'deepbase';
-import steno from 'steno';
 import fs from 'fs';
 import * as pathModule from 'path';
 import lockfile from 'proper-lockfile';
@@ -356,12 +355,11 @@ export class JsonDriver extends DeepBaseDriver {
       // Sync write ensures data is on disk before lock release
       fs.writeFileSync(this.fileName, serializedData);
     } else {
-      return new Promise((resolve, reject) => {
-        steno.writeFile(this.fileName, serializedData, err => {
-          if (err) reject(err);
-          else resolve();
-        });
-      });
+      // Replace atomically; _queueOperation already serializes writes to this file
+      const { dir, base } = pathModule.parse(this.fileName);
+      const tempFile = pathModule.join(dir, `.~${base}`);
+      await fs.promises.writeFile(tempFile, serializedData);
+      await fs.promises.rename(tempFile, this.fileName);
     }
   }
 }

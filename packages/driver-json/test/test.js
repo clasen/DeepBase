@@ -330,6 +330,37 @@ describe('JsonDriver', function() {
     });
   });
 
+  describe('Write failures', function() {
+    it('recovers after a transient EACCES', async function() {
+      const driver = db.getDriver(0);
+      fs.chmodSync(testDataPath, 0o555);
+      try {
+        await assert.rejects(db.set('first', 1), { code: 'EACCES' });
+      } finally {
+        fs.chmodSync(testDataPath, 0o755);
+      }
+
+      await db.set('second', 2);
+      const persisted = JSON.parse(fs.readFileSync(driver.fileName, 'utf8'));
+      assert.strictEqual(persisted.second, 2);
+    });
+
+    it('rejects when the file cannot be replaced and recovers afterwards', async function() {
+      const driver = db.getDriver(0);
+      fs.rmSync(driver.fileName);
+      fs.mkdirSync(driver.fileName);
+      try {
+        await assert.rejects(db.set('first', 1));
+      } finally {
+        fs.rmdirSync(driver.fileName);
+      }
+
+      await db.set('second', 2);
+      const persisted = JSON.parse(fs.readFileSync(driver.fileName, 'utf8'));
+      assert.strictEqual(persisted.second, 2);
+    });
+  });
+
   describe('Memory transforms', function() {
     function transformSecrets(value, path, transform) {
       if (path.at(-1) === 'privateKey' || path.at(-1) === 'mnemonic') {

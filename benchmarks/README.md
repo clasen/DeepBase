@@ -145,7 +145,7 @@ Memory Usage: Shows RSS and Heap usage after each operation
 
 **Characteristics:**
 - Reads are extremely fast (in-memory)
-- Writes include disk I/O with atomic writes (steno)
+- Writes include disk I/O with atomic writes (temp file + rename)
 - Single file per database instance
 - Perfect for < 10,000 records
 - Low memory footprint

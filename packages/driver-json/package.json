@@ -14,8 +14,7 @@
     }
   },
   "dependencies": {
-    "proper-lockfile": "^4.1.2",
-    "steno": "^0.4.4"
+    "proper-lockfile": "^4.1.2"
   },
   "peerDependencies": {
     "deepbase": "^4.1.3"
