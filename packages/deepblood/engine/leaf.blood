@@ -1,0 +1,177 @@
+namespace deepblood
+
+const LEAF_HEADER: u64 = 24
+const WIDE: u32 = 2147483648
+
+/// A leaf holds sorted rows behind a slot table. Every key shares one stored prefix; a row is its
+/// key suffix, its insertion number relative to the leaf's lowest one, and its value.
+@derive(Copy)
+pub struct Leaf {
+    /// Absolute offset in the file.
+    pub at: u64
+    pub n: u64
+    pub prefix_at: u64
+    pub prefix_len: u64
+    pub min_seq: u64
+    pub max_seq: u64
+    wide: bool
+}
+
+/// Where a row's bytes live: the main file, the committed log, or the open transaction.
+@derive(Copy, Eq)
+pub enum Source { File, Log, Pending }
+
+@derive(Copy)
+pub struct Row {
+    pub src: Source
+    /// The key in two pieces: the first is empty for a log row.
+    pub p_at: u64
+    pub p_len: u64
+    pub k_at: u64
+    pub k_len: u64
+    pub seq: u64
+    pub v_at: u64
+    pub v_len: u64
+}
+
+pub fn Leaf.open(f: [u8], at: u64) -> Leaf {
+    let head = std.bytes.load_u32_le(f, at)
+    let wide = head >= WIDE
+    let n = (if wide { head - WIDE } else { head }).to_u64()
+    let width: u64 = if wide { 4 } else { 2 }
+    Leaf {
+        at,
+        n,
+        prefix_at: at + LEAF_HEADER + (n + 1) * width,
+        prefix_len: std.bytes.load_u32_le(f, at + 4).to_u64(),
+        min_seq: std.bytes.load_u64_le(f, at + 8),
+        max_seq: std.bytes.load_u64_le(f, at + 16),
+        wide,
+    }
+}
+
+@inline
+priv fn Leaf.slot(l: Leaf, f: [u8], i: u64) -> u64 {
+    if l.wide {
+        l.at + std.bytes.load_u32_le(f, l.at + LEAF_HEADER + i * 4).to_u64()
+    } else {
+        l.at + std.bytes.load_u16_le(f, l.at + LEAF_HEADER + i * 2).to_u64()
+    }
+}
+
+pub fn Leaf.row(l: Leaf, f: [u8], i: u64) -> Row {
+    let k = varint_at(f, l.slot(f, i))
+    let s = varint_at(f, k.at + k.v)
+    Row {
+        src: .File,
+        p_at: l.prefix_at,
+        p_len: l.prefix_len,
+        k_at: k.at,
+        k_len: k.v,
+        seq: l.min_seq + s.v,
+        v_at: s.at,
+        v_len: l.slot(f, i + 1) - s.at,
+    }
+}
+
+/// Index of the first row whose key is not below `key`.
+pub fn Leaf.lower_bound(l: Leaf, f: [u8], key: [u8]) -> u64 {
+    let prefix = f[l.prefix_at..l.prefix_at + l.prefix_len]
+    let shared = std.bytes.common_prefix_len(prefix, key)
+    if shared < l.prefix_len {
+        return if shared == key.len() || key[shared] < prefix[shared] { 0 } else { l.n }
+    }
+    let suffix = key[l.prefix_len..]
+    let lo: u64 = 0
+    let hi = l.n
+    while lo < hi {
+        let mid = lo + hi >> 1
+        let k = varint_at(f, l.slot(f, mid))
+        if std.bytes.cmp(f[k.at..k.at + k.v], suffix) is .Less { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+@inline
+pub fn Row.key_len(r: Row) -> u64 { r.p_len + r.k_len }
+
+/// Whether the row's key, stored in `d`, equals `key`.
+pub fn Row.key_is(r: Row, d: [u8], key: [u8]) -> bool {
+    r.p_len + r.k_len == key.len()
+        && std.bytes.eq(d[r.p_at..r.p_at + r.p_len], key[..r.p_len])
+        && std.bytes.eq(d[r.k_at..r.k_at + r.k_len], key[r.p_len..])
+}
+
+/// Whether `prefix` opens the row's key.
+pub fn Row.key_opens(r: Row, d: [u8], prefix: [u8]) -> bool {
+    if r.key_len() < prefix.len() { return false }
+    let head = if prefix.len() < r.p_len { prefix.len() } else { r.p_len }
+    std.bytes.eq(d[r.p_at..r.p_at + head], prefix[..head])
+        && std.bytes.eq(d[r.k_at..r.k_at + prefix.len() - head], prefix[head..])
+}
+
+/// Whether the row's key opens `key`: the row is `key` or one of its ancestors.
+pub fn Row.opens_key(r: Row, d: [u8], key: [u8]) -> bool {
+    r.key_len() <= key.len()
+        && std.bytes.eq(d[r.p_at..r.p_at + r.p_len], key[..r.p_len])
+        && std.bytes.eq(d[r.k_at..r.k_at + r.k_len], key[r.p_len..r.key_len()])
+}
+
+/// Appends the row's key from byte `from` on.
+pub fn Row.push_key(r: Row, d: [u8], from: u64, mut out: std.bytes.Bytes) {
+    if from < r.p_len {
+        out.push_bytes(d[r.p_at + from..r.p_at + r.p_len])
+        out.push_bytes(d[r.k_at..r.k_at + r.k_len])
+    } else {
+        out.push_bytes(d[r.k_at + (from - r.p_len)..r.k_at + r.k_len])
+    }
+}
+
+/// Bytes the row adds to a leaf, before prefix compression.
+@inline
+pub fn Row.weight(r: Row) -> u64 { r.p_len + r.k_len + r.v_len + 6 }
+
+/// Appends a leaf holding `rows[from..to]`, given their first and last keys. `log` and `file` back
+/// the rows.
+pub fn push_leaf(rows: Vec<Row>, from: u64, to: u64, first: [u8], last: [u8], file: [u8], log: [u8], mut out: std.bytes.Bytes) {
+    let n = to - from
+    let shared = std.bytes.common_prefix_len(first, last)
+    let min = rows[from].seq
+    let max = min
+    let body: u64 = shared
+    for i in from..to {
+        min = std.num.min(min, rows[i].seq)
+        max = std.num.max(max, rows[i].seq)
+    }
+    for i in from..to {
+        let r = rows[i]
+        let suffix = r.key_len() - shared
+        body += varint_len(suffix) + suffix + varint_len(r.seq - min) + r.v_len
+    }
+    let wide = LEAF_HEADER + (n + 1) * 2 + body > 65535
+    let width: u64 = if wide { 4 } else { 2 }
+    let start = out.len()
+    out.reserve(LEAF_HEADER + (n + 1) * width + body)
+    out.push_u32_le(n.to_u32() + (if wide { WIDE } else { 0 }))
+    out.push_u32_le(shared.to_u32())
+    out.push_u64_le(min)
+    out.push_u64_le(max)
+    let slots = out.len()
+    out.resize(slots + (n + 1) * width, 0)
+    out.push_bytes(first[..shared])
+    for i in from..to + 1 {
+        let at = out.len() - start
+        if wide {
+            out.put_u32_le(slots + (i - from) * 4, at.to_u32())
+        } else {
+            out.put_u16_le(slots + (i - from) * 2, at.to_u16())
+        }
+        if i == to { break }
+        let r = rows[i]
+        let d = if r.src is .Log { log } else { file }
+        push_varint(mut out, r.key_len() - shared)
+        r.push_key(d, shared, mut out)
+        push_varint(mut out, r.seq - min)
+        out.push_bytes(d[r.v_at..r.v_at + r.v_len])
+    }
+}

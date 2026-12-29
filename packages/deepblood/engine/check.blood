@@ -1,0 +1,27 @@
+namespace deepblood
+
+/// Verifies every piece of the loaded tree and writes what is wrong to `out`, or "ok".
+pub fn Base.check(b: Base, f: [u8], mut out: std.bytes.Bytes) {
+    if !b.intact(f, b.dir) {
+        out.push_str("the directory does not match its checksum")
+        return
+    }
+    if !b.intact(f, b.shapes) {
+        out.push_str("the field names do not match their checksum")
+        return
+    }
+    let bad: u64 = 0
+    let n = b.leaves(f)
+    for i in 0..n {
+        if !b.intact(f, b.leaf_extent(f, i)) { bad += 1 }
+    }
+    if bad > 0 {
+        out.push_str("$bad of $n leaves do not match their checksum")
+        return
+    }
+    if b.overlaps(f) {
+        out.push_str("two pieces share the same space")
+        return
+    }
+    out.push_str("ok")
+}

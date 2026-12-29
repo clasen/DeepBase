@@ -1,0 +1,5 @@
+Package {
+    name: "deepblood"
+    toolchain: "0.0.26"
+    ffi: Ffi { symbols: ["dbl_*"] }
+}

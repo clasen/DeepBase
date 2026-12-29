@@ -1,0 +1,55 @@
+{
+  "name": "deepblood",
+  "version": "4.1.6",
+  "description": "🩸 DeepBlood - Embedded single-file database with the DeepBase API and an engine written in Blood",
+  "type": "module",
+  "main": "src/index.cjs",
+  "module": "src/index.js",
+  "types": "src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "require": "./src/index.cjs",
+      "import": "./src/index.js"
+    }
+  },
+  "files": [
+    "src",
+    "prebuilds"
+  ],
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "peerDependencies": {
+    "deepbase": "^4.1.6"
+  },
+  "scripts": {
+    "build": "node scripts/build.js",
+    "build:linux": "docker build --platform linux/arm64 -f scripts/linux.Dockerfile --output prebuilds . && docker build --platform linux/amd64 -f scripts/linux.Dockerfile --output prebuilds .",
+    "test": "mocha test/test.js test/test-client.js test/test-differential.js test/test-order.js test/test-multiprocess.js",
+    "test:engine": "cd engine && \"${BLOOD:-$HOME/.blood/bin/blood}\" test"
+  },
+  "devDependencies": {
+    "mocha": "^12.0.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/clasen/DeepBase.git"
+  },
+  "keywords": [
+    "deepbase",
+    "blood",
+    "embedded",
+    "driver",
+    "database",
+    "persist",
+    "nested",
+    "objects"
+  ],
+  "author": "Martin Clasen",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/clasen/DeepBase/issues"
+  },
+  "homepage": "https://github.com/clasen/DeepBase/tree/main/packages/deepblood"
+}

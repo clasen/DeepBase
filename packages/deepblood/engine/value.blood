@@ -1,0 +1,452 @@
+namespace deepblood
+
+// One tag byte opens every value. 0x00..0x3F is that integer, 0x40..0x7F a UTF-8 string of 0..63 bytes.
+pub const TAG_STR: u8 = 0x40
+pub const TAG_NULL: u8 = 0x80
+pub const TAG_TRUE: u8 = 0x81
+pub const TAG_FALSE: u8 = 0x82
+pub const TAG_UINT: u8 = 0x83
+pub const TAG_NEG: u8 = 0x84
+pub const TAG_F64: u8 = 0x85
+pub const TAG_LONG_STR: u8 = 0x86
+/// UTF-16LE text that UTF-8 cannot hold: it contains a lone surrogate.
+pub const TAG_UTF16: u8 = 0x87
+pub const TAG_ARRAY: u8 = 0x88
+/// Object whose field names live in the shape table: a one-byte id, then the values.
+pub const TAG_SHAPE8: u8 = 0x89
+/// Object with its own names: a count, every name, then every value.
+pub const TAG_OBJECT: u8 = 0x8A
+pub const TAG_SHAPE16: u8 = 0x8B
+
+pub const NONE: u64 = 18446744073709551615
+
+const MAX_SHAPES: u64 = 4096
+const MAX_SHAPE_BYTES: u64 = 4096
+const MAX_DEPTH: u64 = 2000
+const SEEN_SLOTS: u64 = 1024
+
+@derive(Copy, Eq)
+pub enum ValueError {
+    BadJson
+    TooDeep
+}
+
+/// Field-name lists shared by every object that has the same fields in the same order. A definition
+/// is the concatenation of its encoded names.
+pub struct Shapes {
+    pub defs: std.bytes.Bytes
+    pub ends: Vec<u64>
+    pub counts: Vec<u64>
+    ids: Map<Vec<u8>, u64>
+    /// Hashes of lists met once. A list earns an id the second time it appears, so objects used as
+    /// dictionaries do not fill the table.
+    seen: Vec<u32>
+}
+
+pub fn Shapes.new() -> Shapes {
+    Shapes { defs: std.bytes.Bytes.new(), ends: [], counts: [], ids: Map.new(), seen: Vec.filled(SEEN_SLOTS, 0) }
+}
+
+pub fn Shapes.len(s: Shapes) -> u64 { s.ends.len() }
+
+pub fn Shapes.def(s: Shapes, id: u64) -> [u8] {
+    let from = if id == 0 { 0 } else { s.ends[id - 1] }
+    s.defs.view_range(from, s.ends[id])
+}
+
+pub fn Shapes.add(mut s: Shapes, def: [u8]) -> u64 {
+    let id = s.ends.len()
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < def.len() {
+        at = string_end(def, at)
+        n += 1
+    }
+    s.defs.push_bytes(def)
+    s.ends.push(s.defs.len())
+    s.counts.push(n)
+    s.ids.insert(def.to_vec(), id)
+    id
+}
+
+/// Drops every shape from `keep` on.
+pub fn Shapes.truncate(mut s: Shapes, keep: u64) {
+    while s.ends.len() > keep {
+        let id = s.ends.len() - 1
+        let def = s.def(id).to_vec()
+        let _ = s.ids.remove(def)
+        s.defs.truncate(if id == 0 { 0 } else { s.ends[id - 1] })
+        s.ends.truncate(id)
+        s.counts.truncate(id)
+    }
+}
+
+/// The id for `def`, or NONE when the object has to carry its own names.
+priv fn Shapes.intern(mut s: Shapes, def: [u8]) -> u64 {
+    if s.ids.index_of_slice_opt(def) is .Some(i) { return s.ids.values_view()[i] }
+    if s.len() >= MAX_SHAPES || def.len() > MAX_SHAPE_BYTES { return NONE }
+    let h = std.hash.wyhash(def, 0)
+    let slot = h % SEEN_SLOTS
+    let mark = (h >> 32).to_u32() | 1
+    if s.seen[slot] != mark {
+        s.seen[slot] = mark
+        return NONE
+    }
+    s.add(def)
+}
+
+/// Position of the field named `name` in shape `id`, or NONE.
+pub fn Shapes.field(s: Shapes, id: u64, name: [u8]) -> u64 {
+    names_find(s.def(id), 0, s.counts[id], name)
+}
+
+priv fn names_find(d: [u8], from: u64, n: u64, name: [u8]) -> u64 {
+    let at = from
+    for i in 0..n {
+        let end = string_end(d, at)
+        if std.bytes.eq(d[at..end], name) { return i }
+        at = end
+    }
+    NONE
+}
+
+/// Offset just past the string encoded at `at`.
+@inline
+pub fn string_end(d: [u8], at: u64) -> u64 {
+    let t = d[at]
+    if t < TAG_NULL { return at + 1 + (t & 0x3F).to_u64() }
+    let n = varint_at(d, at + 1)
+    n.at + n.v
+}
+
+/// The bytes of the string encoded at `at`.
+@inline
+pub fn string_bytes(d: [u8], at: u64) -> [u8] {
+    let t = d[at]
+    if t < TAG_NULL { return d[at + 1..at + 1 + (t & 0x3F).to_u64()] }
+    let n = varint_at(d, at + 1)
+    d[n.at..n.at + n.v]
+}
+
+@inline
+pub fn push_utf8(mut out: std.bytes.Bytes, s: [u8]) {
+    if s.len() < 64 {
+        out.push_byte(TAG_STR | s.len().to_u8())
+    } else {
+        out.push_byte(TAG_LONG_STR)
+        push_varint(mut out, s.len())
+    }
+    out.push_bytes(s)
+}
+
+/// Appends UTF-16 text as UTF-8, or verbatim when it holds a lone surrogate.
+pub fn push_units(mut out: std.bytes.Bytes, units: Vec<u16>) {
+    let text = std.bytes.Bytes.with_capacity(units.len() * 3)
+    let i: u64 = 0
+    while i < units.len() {
+        let u = units[i].to_u32()
+        if u >= 0xD800 && u < 0xE000 {
+            let low = if u < 0xDC00 && i + 1 < units.len() { units[i + 1].to_u32() } else { 0 }
+            if low < 0xDC00 || low >= 0xE000 {
+                out.push_byte(TAG_UTF16)
+                push_varint(mut out, units.len() * 2)
+                for x in units { out.push_u16_le(x) }
+                return
+            }
+            let _ = text.push_scalar(0x10000 + (u - 0xD800 << 10) + (low - 0xDC00))
+            i += 2
+        } else {
+            let _ = text.push_scalar(u)
+            i += 1
+        }
+    }
+    push_utf8(mut out, text)
+}
+
+pub fn push_uint(mut out: std.bytes.Bytes, v: u64) {
+    if v < 64 {
+        out.push_byte(v.to_u8())
+    } else {
+        out.push_byte(TAG_UINT)
+        push_varint(mut out, v)
+    }
+}
+
+/// Reusable buffers for turning JSON text into stored values.
+pub struct Encoder {
+    pub shapes: Shapes
+    names: std.bytes.Bytes
+    tmp: std.bytes.Bytes
+}
+
+pub fn Encoder.new() -> Encoder {
+    Encoder { shapes: Shapes.new(), names: std.bytes.Bytes.new(), tmp: std.bytes.Bytes.new() }
+}
+
+/// Appends the value for `json`, the output of `JSON.stringify`.
+pub fn Encoder.encode(mut e: Encoder, json: [u8], mut out: std.bytes.Bytes) fails { ValueError } {
+    e.names.clear()
+    let end = e.value(json, 0, 0, mut out)?
+    if end != json.len() { fail .BadJson }
+}
+
+priv fn Encoder.value(mut e: Encoder, j: [u8], at: u64, depth: u64, mut out: std.bytes.Bytes) -> u64 fails { ValueError } {
+    if at >= j.len() { fail .BadJson }
+    let c = j[at]
+    if c == '"' { return encode_string(j, at + 1, mut out)? }
+    if c == '{' { return e.object(j, at + 1, depth, mut out)? }
+    if c == '[' { return e.array(j, at + 1, depth, mut out)? }
+    if c == 't' { return encode_word(j, at, b"true", TAG_TRUE, mut out)? }
+    if c == 'f' { return encode_word(j, at, b"false", TAG_FALSE, mut out)? }
+    if c == 'n' { return encode_word(j, at, b"null", TAG_NULL, mut out)? }
+    encode_number(j, at, mut out)?
+}
+
+priv fn encode_word(j: [u8], at: u64, word: [u8], tag: u8, mut out: std.bytes.Bytes) -> u64 fails { ValueError } {
+    if !std.bytes.starts_with(j[at..], word) { fail .BadJson }
+    out.push_byte(tag)
+    at + word.len()
+}
+
+priv fn encode_number(j: [u8], at: u64, mut out: std.bytes.Bytes) -> u64 fails { ValueError } {
+    let neg = j[at] == '-'
+    let from = if neg { at + 1 } else { at }
+    let v: u64 = 0
+    let i = from
+    while i < j.len() && j[i] >= '0' && j[i] <= '9' && i - from < 16 {
+        v = v * 10 + (j[i] - '0').to_u64()
+        i += 1
+    }
+    if i == from { fail .BadJson }
+    let more = i < j.len() && (j[i] == '.' || j[i] == 'e' || j[i] == 'E' || j[i] >= '0' && j[i] <= '9')
+    if !more && i - from < 16 {
+        if neg && v > 0 {
+            out.push_byte(TAG_NEG)
+            push_varint(mut out, v)
+        } else {
+            push_uint(mut out, v)
+        }
+        return i
+    }
+    while i < j.len() && (j[i] >= '0' && j[i] <= '9' || j[i] == '.' || j[i] == 'e' || j[i] == 'E' || j[i] == '+' || j[i] == '-') {
+        i += 1
+    }
+    let x = try { std.num.parse_f64_bytes(j[at..i])? } catch { Malformed { .. } => fail .BadJson }
+    out.push_byte(TAG_F64)
+    out.push_u64_le(std.f64.to_bits(x))
+    i
+}
+
+/// Encodes the string whose first character is at `at`; returns the offset past its closing quote.
+priv fn encode_string(j: [u8], at: u64, mut out: std.bytes.Bytes) -> u64 fails { ValueError } {
+    let end = std.bytes.find_byte2(j, at, j.len(), '"', '\\')
+    if end >= j.len() { fail .BadJson }
+    if j[end] == '"' {
+        push_utf8(mut out, j[at..end])
+        return end + 1
+    }
+    encode_escaped(j, at, mut out)?
+}
+
+priv fn encode_escaped(j: [u8], from: u64, mut out: std.bytes.Bytes) -> u64 fails { ValueError } {
+    let units: Vec<u16> = []
+    let at = from
+    loop () {
+        if at >= j.len() { fail .BadJson }
+        let c = j[at]
+        if c == '"' { break }
+        if c != '\\' {
+            let d = try { std.bytes.decode_utf8_at(j, at)? } catch { Malformed { .. } => fail .BadJson }
+            if d.c >= 0x10000 {
+                units.push((0xD800 + (d.c - 0x10000 >> 10)).to_u16())
+                units.push((0xDC00 + (d.c - 0x10000 & 0x3FF)).to_u16())
+            } else {
+                units.push(d.c.to_u16())
+            }
+            at += d.len
+            continue()
+        }
+        if at + 1 >= j.len() { fail .BadJson }
+        let x = j[at + 1]
+        at += 2
+        if x == 'u' {
+            if at + 4 > j.len() { fail .BadJson }
+            let u: u64 = 0
+            for k in at..at + 4 { u = u << 4 | hex_digit(j[k])? }
+            units.push(u.to_u16())
+            at += 4
+        } else {
+            units.push(match x {
+                'b' => 8u16
+                'f' => 12u16
+                'n' => 10u16
+                'r' => 13u16
+                't' => 9u16
+                '"' => 34u16
+                '\\' => 92u16
+                '/' => 47u16
+                _ => fail .BadJson
+            })
+        }
+        continue()
+    }
+    push_units(mut out, units)
+    at + 1
+}
+
+priv fn hex_digit(c: u8) -> u64 fails { ValueError } {
+    if c >= '0' && c <= '9' { return (c - '0').to_u64() }
+    if c >= 'a' && c <= 'f' { return (c - 'a').to_u64() + 10 }
+    if c >= 'A' && c <= 'F' { return (c - 'A').to_u64() + 10 }
+    fail .BadJson
+}
+
+priv fn Encoder.array(mut e: Encoder, j: [u8], from: u64, depth: u64, mut out: std.bytes.Bytes) -> u64 fails { ValueError } {
+    if depth >= MAX_DEPTH { fail .TooDeep }
+    out.push_byte(TAG_ARRAY)
+    let count_at = out.len()
+    out.push_byte(0)
+    let at = from
+    let n: u64 = 0
+    if at < j.len() && j[at] == ']' { return at + 1 }
+    loop () {
+        at = e.value(j, at, depth + 1, mut out)?
+        n += 1
+        if at >= j.len() { fail .BadJson }
+        at += 1
+        if j[at - 1] == ']' { break }
+        if j[at - 1] != ',' { fail .BadJson }
+        continue()
+    }
+    if n < 128 {
+        out.set(count_at, n.to_u8())
+    } else {
+        let items = out.view_range(count_at + 1, out.len()).to_vec()
+        out.truncate(count_at)
+        push_varint(mut out, n)
+        out.push_bytes(items)
+    }
+    at
+}
+
+priv fn Encoder.object(mut e: Encoder, j: [u8], from: u64, depth: u64, mut out: std.bytes.Bytes) -> u64 fails { ValueError } {
+    if depth >= MAX_DEPTH { fail .TooDeep }
+    if from < j.len() && j[from] == '}' {
+        out.push_byte(TAG_OBJECT)
+        out.push_byte(0)
+        return from + 1
+    }
+    let start = out.len()
+    out.push_byte(TAG_SHAPE8)
+    out.push_byte(0)
+    let names_at = e.names.len()
+    let at = from
+    let n: u64 = 0
+    loop () {
+        if at >= j.len() || j[at] != '"' { fail .BadJson }
+        at = encode_string(j, at + 1, mut e.names)?
+        if at >= j.len() || j[at] != ':' { fail .BadJson }
+        at = e.value(j, at + 1, depth + 1, mut out)?
+        n += 1
+        if at >= j.len() { fail .BadJson }
+        at += 1
+        if j[at - 1] == '}' { break }
+        if j[at - 1] != ',' { fail .BadJson }
+        continue()
+    }
+    let id = e.shapes.intern(e.names.view_range(names_at, e.names.len()))
+    if id < 256 {
+        out.set(start + 1, id.to_u8())
+    } else {
+        e.tmp.clear()
+        e.tmp.push_bytes(out.view_range(start + 2, out.len()))
+        out.truncate(start)
+        if id == NONE {
+            out.push_byte(TAG_OBJECT)
+            push_varint(mut out, n)
+            out.push_bytes(e.names.view_range(names_at, e.names.len()))
+        } else {
+            out.push_byte(TAG_SHAPE16)
+            out.push_u16_le(id.to_u16())
+        }
+        out.push_bytes(e.tmp)
+    }
+    e.names.truncate(names_at)
+    at
+}
+
+/// Offset just past the value at `at`.
+pub fn skip_value(s: Shapes, d: [u8], at: u64) -> u64 {
+    let t = d[at]
+    if t < TAG_STR { return at + 1 }
+    if t < TAG_NULL { return at + 1 + (t & 0x3F).to_u64() }
+    if t <= TAG_FALSE { return at + 1 }
+    if t <= TAG_NEG { return varint_at(d, at + 1).at }
+    if t == TAG_F64 { return at + 9 }
+    if t <= TAG_UTF16 {
+        let n = varint_at(d, at + 1)
+        return n.at + n.v
+    }
+    if t == TAG_SHAPE8 { return skip_values(s, d, at + 2, s.counts[d[at + 1].to_u64()]) }
+    if t == TAG_SHAPE16 { return skip_values(s, d, at + 3, s.counts[std.bytes.load_u16_le(d, at + 1).to_u64()]) }
+    let n = varint_at(d, at + 1)
+    skip_values(s, d, n.at, if t == TAG_OBJECT { n.v * 2 } else { n.v })
+}
+
+pub fn skip_values(s: Shapes, d: [u8], from: u64, n: u64) -> u64 {
+    let at = from
+    for _i in 0..n { at = skip_value(s, d, at) }
+    at
+}
+
+/// A field name with the position it had in the last shape looked up.
+pub struct Field {
+    pub name: Vec<u8>
+    shape: u64 = NONE
+    index: u64 = 0
+}
+
+/// Offset of field `f` in the object at `at`, or NONE when it is absent or `at` is not an object.
+pub fn field_at(s: Shapes, d: [u8], at: u64, mut f: Field) -> u64 {
+    let t = d[at]
+    if t == TAG_SHAPE8 || t == TAG_SHAPE16 {
+        let id = if t == TAG_SHAPE8 { d[at + 1].to_u64() } else { std.bytes.load_u16_le(d, at + 1).to_u64() }
+        if f.shape != id {
+            f.index = s.field(id, f.name)
+            f.shape = id
+        }
+        if f.index == NONE { return NONE }
+        return skip_values(s, d, if t == TAG_SHAPE8 { at + 2 } else { at + 3 }, f.index)
+    }
+    if t != TAG_OBJECT { return NONE }
+    let n = varint_at(d, at + 1)
+    let i = names_find(d, n.at, n.v, f.name)
+    if i == NONE { return NONE }
+    skip_values(s, d, n.at, n.v + i)
+}
+
+@inline
+pub fn is_number(t: u8) -> bool { t < TAG_STR || t >= TAG_UINT && t <= TAG_F64 }
+
+@inline
+pub fn is_string(t: u8) -> bool { t >= TAG_STR && t < TAG_NULL || t == TAG_LONG_STR || t == TAG_UTF16 }
+
+pub fn number_at(d: [u8], at: u64) -> f64 {
+    let t = d[at]
+    if t < TAG_STR { return t.to_f64() }
+    if t == TAG_F64 { return std.f64.from_bits(std.bytes.load_u64_le(d, at + 1)) }
+    let x = varint_at(d, at + 1).v.to_f64()
+    if t == TAG_NEG { -x } else { x }
+}
+
+/// Compares two UTF-8 strings the way JavaScript compares them: by UTF-16 unit. That differs from
+/// byte order only when an astral character meets one in U+E000..U+FFFF.
+pub fn compare_utf8(a: [u8], b: [u8]) -> Ordering {
+    let i = std.bytes.common_prefix_len(a, b)
+    if i == a.len() || i == b.len() { return a.len().cmp(b.len()) }
+    let x = a[i]
+    let y = b[i]
+    if x >= 0xF0 && (y == 0xEE || y == 0xEF) { return .Less }
+    if y >= 0xF0 && (x == 0xEE || x == 0xEF) { return .Greater }
+    x.cmp(y)
+}

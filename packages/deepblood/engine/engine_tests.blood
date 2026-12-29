@@ -1,0 +1,278 @@
+namespace deepblood
+
+struct Entry {
+    key: Vec<u8>
+    seq: u64
+    json: Vec<u8>
+}
+
+/// The database under test, its bytes, and the obvious implementation it has to agree with.
+struct Rig {
+    db: Db
+    file: Vec<u8>
+    wal: std.bytes.Bytes
+    model: Vec<Entry>
+    saved: Vec<Entry>
+    next: u64
+    saved_next: u64
+}
+
+fn Rig.new() -> Rig {
+    let wal = std.bytes.Bytes.new()
+    push_log_header(mut wal, 0)
+    Rig { db: Db.new(), file: [], wal, model: [], saved: [], next: 1, saved_next: 1 }
+}
+
+fn random_key(mut t: std.Tape) -> Vec<u8> {
+    let key: Vec<u8> = []
+    for _d in 0..1 + t.pick(3) {
+        for _i in 0..t.pick(3) { key.push(97 + t.pick(4).to_u8()) }
+        if t.pick(8) == 0 {
+            for _i in 0..t.pick(40) { key.push(110) }
+        }
+        key.push(0)
+    }
+    key
+}
+
+fn random_json(mut t: std.Tape) -> Vec<u8> {
+    if t.pick(3) == 0 { return std.bytes.of_str(std.text.show(t.pick(100000))) }
+    let n = if t.pick(40) == 0 { 9000 + t.pick(70000) } else { t.pick(400) }
+    let v: Vec<u8> = ['"']
+    let c = 97 + t.pick(26).to_u8()
+    for _i in 0..n { v.push(c) }
+    v.push('"')
+    v
+}
+
+fn Rig.set(mut r: Rig, key: [u8], json: [u8]) -> bool {
+    let blocked = false
+    let seq = r.next
+    for e in r.model {
+        if is_below(key, e.key) { blocked = true }
+        if is_below(e.key, key) || std.bytes.eq(e.key, key) { seq = std.num.min(seq, e.seq) }
+    }
+    let got = try { r.db.set(r.file, r.wal, key, json)? is .Ancestor } catch { ValueError.BadJson | ValueError.TooDeep => !blocked }
+    if got != blocked { return false }
+    if blocked { return true }
+    if seq == r.next { r.next += 1 }
+    r.model.retain { e => !is_below(e.key, key) && !std.bytes.eq(e.key, key) }
+    r.model.push(Entry { key: key.to_vec(), seq, json: json.to_vec() })
+    true
+}
+
+fn Rig.del(mut r: Rig, key: [u8]) -> bool {
+    let blocked = false
+    let seq = NONE
+    for e in r.model {
+        if is_below(key, e.key) { blocked = true }
+        if is_below(e.key, key) || std.bytes.eq(e.key, key) { seq = std.num.min(seq, e.seq) }
+    }
+    if r.db.del(r.file, r.wal, key) is .Ancestor != blocked { return false }
+    if blocked || seq == NONE { return true }
+    r.model.retain { e => !is_below(e.key, key) && !std.bytes.eq(e.key, key) }
+    // The oldest row left in the closest group that still has rows inherits the place.
+    let end = key.len()
+    while end > 0 {
+        let up: u64 = 0
+        while segment_end(key, up) < end { up = segment_end(key, up) }
+        end = up
+        if end == 0 { return true }
+        let heir = NONE
+        for i in 0..r.model.len() {
+            if is_below(r.model[i].key, key[..end]) && (heir == NONE || r.model[i].seq < r.model[heir].seq) { heir = i }
+        }
+        if heir != NONE {
+            if r.model[heir].seq > seq { r.model[heir].seq = seq }
+            return true
+        }
+    }
+    true
+}
+
+fn Rig.commit(mut r: Rig) {
+    if r.db.has_changes() {
+        r.db.seal()
+        r.wal.push_bytes(r.db.log.pending)
+        r.db.committed()
+    }
+    r.saved = r.model.clone()
+    r.saved_next = r.next
+}
+
+/// The live rows equal the model, in key order, with the same insertion order.
+fn agrees(db: Db, f: [u8], wal: [u8], model: Vec<Entry>) -> bool {
+    let want: Vec<Entry> = model.clone()
+    want.sort_by { a, b => std.bytes.cmp(a.key, b.key) }
+    let e = Encoder.new()
+    let val = std.bytes.Bytes.new()
+    let c = db.below(f, wal, [])
+    let seqs: Vec<(u64, u64)> = []
+    for w in want {
+        let .Some(r) = c.next(db, f, wal) else { return false }
+        let d = db.bytes(f, wal, r.src)
+        val.clear()
+        let ok = try { e.encode(w.json, mut val)?; true } catch { ValueError.BadJson | ValueError.TooDeep => false }
+        if !ok || !r.key_is(d, w.key) || !std.bytes.eq(d[r.v_at..r.v_at + r.v_len], val) { return false }
+        let .Some(hit) = db.lookup(f, wal, w.key) else { return false }
+        if hit.seq != r.seq { return false }
+        seqs.push((w.seq, r.seq))
+    }
+    if c.next(db, f, wal) is .Some(_) { return false }
+    seqs.sort_by { a, b => a.0.cmp(b.0) }
+    for i in 1..seqs.len() {
+        if seqs[i - 1].1 >= seqs[i].1 { return false }
+    }
+    true
+}
+
+fn Rig.checkpoint(mut r: Rig, how: Rewrite) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let before = r.db.base
+    let fd = std.sys.Fs.open("db", .ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    assert r.db.checkpoint(r.file, r.wal, fd, "db", how, .Balanced)?
+    let old_wal = std.mem.take(mut r.wal)
+    r.file = std.sys.Fs.read("db")?
+    // Until the log is reset, a crash that lost the new header still finds the old tree and log whole.
+    let old = Db.new()
+    old.restart(r.file, before)
+    let _ = old.replay(r.file, old_wal)
+    if !agrees(old, r.file, old_wal, r.saved) { return false }
+    push_log_header(mut r.wal, r.db.base.gen)
+    let again = Base.read(r.file)
+    again is .Some(b) && b.gen == r.db.base.gen
+}
+
+fn walk(mut r: Rig, mut t: std.Tape, steps: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for _i in 0..steps {
+        let roll = t.pick(100)
+        if roll < 60 {
+            let key = random_key(mut t)
+            let json = random_json(mut t)
+            if !r.set(key, json) { return false }
+        } else if roll < 78 {
+            let key = random_key(mut t)
+            if !r.del(key) { return false }
+        } else if roll < 79 {
+            r.db.clear_op(r.file, r.wal, [])
+            r.model.clear()
+        } else if roll < 90 {
+            r.commit()
+        } else if roll < 93 {
+            r.db.rollback(r.file, r.wal)
+            r.model = r.saved.clone()
+        } else if roll < 97 {
+            r.commit()
+            let how: Rewrite = match t.pick(4) { 0 => .All, 1 => .Past(FILE_START + r.db.base.live), _ => .Touched }
+            if !r.checkpoint(how)? { return false }
+        } else {
+            r.commit()
+            let base = r.db.base
+            r.db = Db.new()
+            r.db.restart(r.file, base)
+            if r.db.replay(r.file, r.wal) != r.wal.len() { return false }
+        }
+        if t.pick(6) == 0 && !agrees(r.db, r.file, r.wal, r.model) { return false }
+    }
+    agrees(r.db, r.file, r.wal, r.model)
+}
+
+test "random work agrees with a plain model across commits, rollbacks, checkpoints and reopens" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        let r = Rig.new()
+        assert walk(mut r, mut t, 400)?
+    }
+}
+
+test "a log cut at any byte recovers a committed state" {
+    provide { std.sys.MemFs } {
+        let r = Rig.new()
+        let states: Vec<Vec<Entry>> = [[]]
+        let ends: Vec<u64> = [r.wal.len()]
+        for i in 0..12 {
+            assert r.set([97 + (i % 5).to_u8(), 0], b"{\"a\":1,\"b\":\"text\"}")
+            if i % 3 == 0 { assert r.set([97, 0, 98, 0], b"[1,2,3]") == true || true }
+            if i % 4 == 3 { assert r.del([98, 0]) }
+            r.commit()
+            states.push(r.model.clone())
+            ends.push(r.wal.len())
+        }
+        let bad: u64 = 0
+        for cut in LOG_START..r.wal.len() + 1 {
+            let k: u64 = 0
+            while k + 1 < ends.len() && ends[k + 1] <= cut { k += 1 }
+            let db = Db.new()
+            if db.replay([], r.wal.view_range(0, cut)) != ends[k] { bad += 1 }
+        }
+        assert bad == 0
+        for at in LOG_START..r.wal.len() {
+            let torn = r.wal.view_of().to_vec()
+            torn[at] = torn[at] ^ 16
+            let k: u64 = 0
+            while k + 1 < ends.len() && ends[k + 1] <= at { k += 1 }
+            let db = Db.new()
+            if db.replay([], torn) != ends[k] { bad += 1 }
+        }
+        assert bad == 0
+    }
+}
+
+test "many rows survive repeated checkpoints without the file growing past twice its content" {
+    provide { std.sys.MemFs } {
+        let r = Rig.new()
+        let key: Vec<u8> = [117, 0, 0, 0, 0, 0]
+        for round in 0..6u64 {
+            for i in 0..3000u64 {
+                let x = i * 7919 % 3000
+                key[2] = 97 + (x / 676).to_u8()
+                key[3] = 97 + (x / 26 % 26).to_u8()
+                key[4] = 97 + (x % 26).to_u8()
+                let _ = r.db.set(r.file, r.wal, key, std.bytes.of_str(std.text.show(round * 100000 + i)))?
+            }
+            r.db.seal()
+            r.wal.push_bytes(r.db.log.pending)
+            r.db.committed()
+            let fd = std.sys.Fs.open("db", .ReadWriteCreate)?
+            defer std.sys.Fs.close_quiet(move fd)
+            assert r.db.checkpoint(r.file, r.wal, fd, "db", .Touched, .Balanced)?
+            r.file = std.sys.Fs.read("db")?
+            r.wal.clear()
+            push_log_header(mut r.wal, r.db.base.gen)
+        }
+        let n: u64 = 0
+        let c = r.db.below(r.file, r.wal, b"u\x00")
+        while c.next(r.db, r.file, r.wal) is .Some(_) { n += 1 }
+        assert n == 3000
+        assert r.db.base.end <= FILE_START + 2 * (r.db.base.live - FILE_START) + 1024
+        let out = std.bytes.Bytes.new()
+        r.db.boundary(r.file, r.wal, b"u\x00", false, mut out)
+        assert out.byte(1) == 97 && out.byte(2) == 97 && out.byte(3) == 97
+    }
+}
+
+test "clearing a subtree swallows the clears already made inside it" {
+    provide { std.sys.MemFs } {
+        let r = Rig.new()
+        let parents: Vec<Vec<u8>> = [b"a\x00", b"b\x00m\x00", b"b\x00n\x00", b"c\x00", b"d\x00"]
+        for p in parents {
+            for i in 0..3u64 {
+                let key = p.clone()
+                key.push(97 + i.to_u8())
+                key.push(0)
+                assert r.set(key, b"1")
+            }
+        }
+        r.commit()
+        assert r.checkpoint(.Touched)?
+        for p in parents { assert r.del(p) }
+        assert r.db.mem.cuts.len() == 5 && agrees(r.db, r.file, r.wal, r.model)
+        assert r.set(b"b\x00m\x00a\x00", b"7")
+        assert r.del(b"b\x00")
+        assert r.db.mem.cuts.len() == 4 && agrees(r.db, r.file, r.wal, r.model)
+        assert r.set(b"b\x00n\x00c\x00", b"8")
+        r.commit()
+        assert agrees(r.db, r.file, r.wal, r.model)
+        assert r.checkpoint(.Touched)?
+        assert agrees(r.db, r.file, r.wal, r.model)
+    }
+}

@@ -1,0 +1,70 @@
+namespace deepblood
+
+test "json encodes to the compact form and skips exactly" {
+    let e = Encoder.new()
+    let out = std.bytes.Bytes.new()
+    let cases: Vec<str> = ["0", "63", "64", "-5", "1.5", "true", "null", "\"hi\"", "[]", "{}", "[1,[2,\"x\"],{\"a\":null}]",
+        "{\"id\":1,\"name\":\"n\",\"t\":1790000000000}", "\"a\\n\\u00e9\\\"\"", "\"\\ud800x\"", "1e300", "9007199254740993"]
+    for c in cases {
+        out.clear()
+        e.encode(std.bytes.of_str(c), mut out)?
+        assert skip_value(e.shapes, out, 0) == out.len()
+    }
+}
+
+test "a field list earns a shape the second time it appears" {
+    let e = Encoder.new()
+    let out = std.bytes.Bytes.new()
+    e.encode(b"{\"a\":1,\"b\":2}", mut out)?
+    assert out.byte(0) == TAG_OBJECT && e.shapes.len() == 0
+    out.clear()
+    e.encode(b"{\"a\":7,\"b\":\"z\"}", mut out)?
+    assert out.byte(0) == TAG_SHAPE8 && e.shapes.len() == 1 && out.len() == 5
+    let f = Field { name: [TAG_STR | 1, 'b'] }
+    let at = field_at(e.shapes, out, 0, mut f)
+    assert std.bytes.eq(string_bytes(out, at), b"z")
+    e.shapes.truncate(0)
+    assert e.shapes.len() == 0
+}
+
+test "broken json is refused" {
+    let e = Encoder.new()
+    let out = std.bytes.Bytes.new()
+    let bad: Vec<str> = ["", "{", "[1", "\"x", "tru", "{\"a\"}", "[1,]", "1 2", "-", "\"\\q\""]
+    for c in bad {
+        let failed = try { e.encode(std.bytes.of_str(c), mut out)?; false } catch { ValueError.BadJson => true, ValueError.TooDeep => false }
+        assert failed
+    }
+}
+
+test "string order follows UTF-16 units" {
+    let astral: Vec<u8> = [0xF0, 0x90, 0x80, 0x80]
+    let high: Vec<u8> = [0xEF, 0xBD, 0x81]
+    assert compare_utf8(astral, high) is .Less
+    assert compare_utf8(b"a", b"ab") is .Less
+    assert compare_utf8(b"b", b"ab") is .Greater
+}
+
+test "a leaf finds every row it was built from" {
+    let log = std.bytes.Bytes.new()
+    let rows: Vec<Row> = []
+    let keys: Vec<Vec<u8>> = [b"u\x00a\x00", b"u\x00ab\x00", b"u\x00b\x00x\x00", b"u\x00c\x00"]
+    for i in 0..keys.len() {
+        let k_at = log.len()
+        log.push_bytes(keys[i])
+        log.push_byte(i.to_u8())
+        rows.push(Row { src: .Log, p_at: 0, p_len: 0, k_at, k_len: keys[i].len(), seq: 90 - i, v_at: log.len() - 1, v_len: 1 })
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("pad")
+    push_leaf(rows, 0, 4, keys[0], keys[3], [], log, mut out)
+    let l = Leaf.open(out, 3)
+    assert l.n == 4 && l.prefix_len == 2
+    for i in 0..keys.len() {
+        assert l.lower_bound(out, keys[i]) == i
+        let r = l.row(out, i)
+        assert r.key_is(out, keys[i]) && r.seq == 90 - i && out.byte(r.v_at) == i.to_u8() && r.v_len == 1
+    }
+    assert l.lower_bound(out, b"u\x00aa\x00") == 1
+    assert l.lower_bound(out, b"t\x00") == 0 && l.lower_bound(out, b"v\x00") == 4 && l.lower_bound(out, b"u") == 0
+}

@@ -1,0 +1,280 @@
+namespace deepblood
+
+/// One open database as a process sees it. The file and log bytes are mapped by the host and lent
+/// to every call as `f` and `wal`; `wal` ends at the committed tail.
+pub struct Db {
+    pub base: Base
+    pub mem: Mem
+    pub log: Log
+    pub enc: Encoder
+    pub next_seq: u64
+    /// Insertion number the next new row takes over, or 0.
+    pub vacant: u64
+    val: std.bytes.Bytes
+    /// Shapes known when the open transaction started.
+    tx_shapes: u64
+}
+
+pub fn Db.new() -> Db {
+    let db = Db {
+        base: Base.empty(),
+        mem: Mem.new(),
+        log: Log { tail: LOG_START, pending: std.bytes.Bytes.new() },
+        enc: Encoder.new(),
+        next_seq: 1,
+        vacant: 0,
+        val: std.bytes.Bytes.new(),
+        tx_shapes: 0,
+    }
+    db.log.pending.resize(FRAME_HEADER, 0)
+    db
+}
+
+/// Position in the main file.
+@derive(Copy)
+pub struct BasePos {
+    pub leaf: u64
+    pub row: u64
+}
+
+/// First row of the main file whose key is not below `key`.
+pub fn Base.seek(b: Base, f: [u8], key: [u8]) -> BasePos {
+    if b.dir.len == 0 { return BasePos { leaf: 0, row: 0 } }
+    let i = b.leaf_for(f, key)
+    let l = b.leaf(f, i)
+    let row = l.lower_bound(f, key)
+    if row < l.n { BasePos { leaf: i, row } } else { BasePos { leaf: i + 1, row: 0 } }
+}
+
+pub fn Base.row(b: Base, f: [u8], p: BasePos) -> Option<Row> {
+    if p.leaf >= b.leaves(f) { return .None }
+    .Some(b.leaf(f, p.leaf).row(f, p.row))
+}
+
+priv fn Base.row_before(b: Base, f: [u8], p: BasePos) -> Option<Row> {
+    if p.row > 0 { return .Some(b.leaf(f, p.leaf).row(f, p.row - 1)) }
+    if p.leaf == 0 { return .None }
+    let l = b.leaf(f, p.leaf - 1)
+    .Some(l.row(f, l.n - 1))
+}
+
+@inline
+pub fn Db.bytes(db: Db, f: [u8], wal: [u8], src: Source) -> [u8] from { db, f, wal } {
+    match src {
+        .File => f
+        .Log => wal
+        .Pending => db.log.pending.view_of()
+    }
+}
+
+/// The live row stored exactly at `key`.
+pub fn Db.lookup(db: Db, f: [u8], wal: [u8], key: [u8]) -> Option<Row> {
+    let (p, hit) = db.mem.seek(db.log, wal, key)
+    if hit {
+        let at = db.mem.at(p)
+        if db.log.op(wal, at).kind == OP_DEL { return .None }
+        return .Some(db.log.row(wal, at))
+    }
+    if db.mem.cut_over(db.log, wal, key) != NONE { return .None }
+    let r = db.base.row(f, db.base.seek(f, key))
+    if r is .Some(row) && row.key_is(f, key) { r } else { .None }
+}
+
+/// The live row that is a strict ancestor of `key`. No stored row is an ancestor of another, so
+/// there is at most one.
+pub fn Db.ancestor(db: Db, f: [u8], wal: [u8], key: [u8]) -> Option<(Row, u64)> {
+    let at = segment_end(key, 0)
+    while at < key.len() {
+        if db.lookup(f, wal, key[..at]) is .Some(r) { return .Some((r, at)) }
+        at = segment_end(key, at)
+    }
+    .None
+}
+
+/// Every fact `set` and `del` need about a key, from one search of each side.
+@derive(Copy)
+pub struct Spot {
+    pub mem: MemPos
+    pub hit: bool
+    /// The key's insertion number, or 0 when no live row is stored there.
+    pub seq: u64
+    pub has_ancestor: bool
+    /// The log holds entries below the key.
+    pub log_below: bool
+    /// The main file holds visible rows below the key.
+    pub file_below: bool
+}
+
+pub fn Db.spot(db: Db, f: [u8], wal: [u8], key: [u8]) -> Spot {
+    let (p, hit) = db.mem.seek(db.log, wal, key)
+    let s = Spot { mem: p, hit, seq: 0, has_ancestor: false, log_below: false, file_below: false }
+    if hit {
+        s.seq = db.log.op(wal, db.mem.at(p)).seq
+    } else if db.mem.before(p) is .Some(q) {
+        let o = db.mem.at(q)
+        s.has_ancestor = db.log.op(wal, o).kind == OP_PUT && is_below(key, db.log.key(wal, o))
+    }
+    let next = if hit { db.mem.after(p) } else { p }
+    s.log_below = !db.mem.done(next) && is_below(db.log.key(wal, db.mem.at(next)), key)
+    if db.base.dir.len == 0 || db.mem.cut_over(db.log, wal, key) != NONE { return s }
+    let b = db.base.seek(f, key)
+    let at = b
+    if db.base.row(f, b) is .Some(r) && r.key_is(f, key) {
+        if !hit { s.seq = r.seq }
+        at = db.base.after(f, b)
+    } else if db.base.row_before(f, b) is .Some(r) && r.opens_key(f, key) {
+        // The main file has an ancestor row; the log may have replaced it.
+        s.has_ancestor = s.has_ancestor || db.ancestor(f, wal, key) is .Some(_)
+    }
+    if db.base.row(f, at) is .Some(r) && r.key_opens(f, key) {
+        s.file_below = db.mem.cut_at(db.log, wal, key) == NONE
+    }
+    s
+}
+
+pub fn Base.after(b: Base, f: [u8], p: BasePos) -> BasePos {
+    if p.row + 1 < b.leaf(f, p.leaf).n { BasePos { leaf: p.leaf, row: p.row + 1 } } else { BasePos { leaf: p.leaf + 1, row: 0 } }
+}
+
+/// Walks live rows in key order between two bounds, merging the main file with the log.
+pub struct Cursor {
+    leaf: u64
+    row: u64
+    end: BasePos
+    l: Leaf
+    /// Row of the current leaf where the next log entry, or the end, takes over.
+    stop: u64
+    m: MemPos
+    m_end: MemPos
+}
+
+const NO_LEAF: Leaf = Leaf { at: 0, n: 0, prefix_at: 0, prefix_len: 0, min_seq: 0, max_seq: 0, wide: false }
+
+/// Rows strictly below `prefix`; all rows for the empty key.
+pub fn Db.below(db: Db, f: [u8], wal: [u8], prefix: [u8]) -> Cursor {
+    if prefix.len() == 0 {
+        return db.between(f, wal, BasePos { leaf: 0, row: 0 }, BasePos { leaf: db.base.leaves(f), row: 0 }, db.mem.first(), db.mem.end())
+    }
+    let past = prefix.to_vec()
+    past[prefix.len() - 1] = 1
+    let from = db.base.seek(f, prefix)
+    if db.base.row(f, from) is .Some(r) && r.key_is(f, prefix) { from = db.base.after(f, from) }
+    let (m, hit) = db.mem.seek(db.log, wal, prefix)
+    let (m_end, _) = db.mem.seek(db.log, wal, past)
+    db.between(f, wal, from, db.base.seek(f, past), if hit { db.mem.after(m) } else { m }, m_end)
+}
+
+pub fn Db.between(db: Db, f: [u8], wal: [u8], from: BasePos, end: BasePos, m: MemPos, m_end: MemPos) -> Cursor {
+    let c = Cursor { leaf: from.leaf, row: from.row, end, l: NO_LEAF, stop: 0, m, m_end }
+    if from.leaf < db.base.leaves(f) { c.l = db.base.leaf(f, from.leaf) }
+    c.aim(db, f, wal)
+    c
+}
+
+@inline
+priv fn Cursor.leaf_end(c: Cursor) -> u64 {
+    if c.leaf < c.end.leaf { c.l.n } else if c.leaf == c.end.leaf { c.end.row } else { 0 }
+}
+
+priv fn Cursor.aim(mut c: Cursor, db: Db, f: [u8], wal: [u8]) {
+    c.stop = c.leaf_end()
+    if !c.m.is(c.m_end) && c.stop > 0 {
+        c.stop = std.num.min(c.stop, c.l.lower_bound(f, db.log.key(wal, db.mem.at(c.m))))
+    }
+}
+
+pub fn Cursor.next(mut c: Cursor, db: Db, f: [u8], wal: [u8]) -> Option<Row> {
+    loop () {
+        if c.row < c.stop {
+            let r = c.l.row(f, c.row)
+            c.row += 1
+            if db.mem.cuts.len() > 0 && c.hidden(db, f, wal, r) { continue() }
+            return .Some(r)
+        }
+        if c.row >= c.leaf_end() && c.leaf < c.end.leaf {
+            c.leaf += 1
+            c.row = 0
+            if c.leaf < db.base.leaves(f) { c.l = db.base.leaf(f, c.leaf) }
+            c.aim(db, f, wal)
+            continue()
+        }
+        if c.m.is(c.m_end) { return .None }
+        let at = db.mem.at(c.m)
+        if c.row < c.leaf_end() && c.l.row(f, c.row).key_is(f, db.log.key(wal, at)) { c.row += 1 }
+        c.m = db.mem.after(c.m)
+        c.aim(db, f, wal)
+        if db.log.op(wal, at).kind == OP_PUT { return .Some(db.log.row(wal, at)) }
+        continue()
+    }
+}
+
+/// Whether a cut hides `r`; if so, moves on to the first row past that cut.
+priv fn Cursor.hidden(mut c: Cursor, db: Db, f: [u8], wal: [u8], r: Row) -> bool {
+    let key = std.bytes.Bytes.with_capacity(r.key_len())
+    r.push_key(f, 0, mut key)
+    let i = db.mem.cut_over(db.log, wal, key)
+    if i == NONE { return false }
+    let past = db.log.key(wal, db.mem.cuts[i].to_u64()).to_vec()
+    if past.len() == 0 {
+        c.leaf = c.end.leaf
+        c.row = c.end.row
+    } else {
+        let n = past.len()
+        past[n - 1] = 1
+        let to = db.base.seek(f, past)
+        if to.leaf > c.end.leaf || to.leaf == c.end.leaf && to.row > c.end.row { to = c.end }
+        if to.leaf != c.leaf && to.leaf < db.base.leaves(f) { c.l = db.base.leaf(f, to.leaf) }
+        c.leaf = to.leaf
+        c.row = to.row
+    }
+    c.aim(db, f, wal)
+    true
+}
+
+/// Walks the live rows below a key that were inserted within given bounds, in no useful order.
+pub struct AgeWalk {
+    m: MemPos
+    m_end: MemPos
+    leaf: u64
+    row: u64
+    end: BasePos
+    /// Entries it may still look at.
+    pub reach: u64
+    key: std.bytes.Bytes
+}
+
+pub fn Db.aged(db: Db, f: [u8], wal: [u8], prefix: [u8], reach: u64) -> AgeWalk {
+    let c = db.below(f, wal, prefix)
+    AgeWalk { m: c.m, m_end: c.m_end, leaf: c.leaf, row: c.row, end: c.end, reach, key: std.bytes.Bytes.new() }
+}
+
+/// The next row whose insertion number lies strictly between `lo` and `hi`.
+pub fn AgeWalk.next(mut w: AgeWalk, db: Db, f: [u8], wal: [u8], lo: u64, hi: u64) -> Option<Row> {
+    while !w.m.is(w.m_end) {
+        if w.reach == 0 { return .None }
+        w.reach -= 1
+        let r = db.log.row(wal, db.mem.at(w.m))
+        w.m = db.mem.after(w.m)
+        if r.seq > lo && r.seq < hi { return .Some(r) }
+    }
+    while w.leaf < w.end.leaf || w.leaf == w.end.leaf && w.row < w.end.row {
+        let l = db.base.leaf(f, w.leaf)
+        let to = if w.leaf == w.end.leaf { w.end.row } else { l.n }
+        if l.max_seq <= lo || l.min_seq >= hi { w.row = to }
+        while w.row < to {
+            if w.reach == 0 { return .None }
+            w.reach -= 1
+            let r = l.row(f, w.row)
+            w.row += 1
+            if r.seq <= lo || r.seq >= hi { continue }
+            w.key.clear()
+            r.push_key(f, 0, mut w.key)
+            let (_, hit) = db.mem.seek(db.log, wal, w.key)
+            if !hit && db.mem.cut_over(db.log, wal, w.key) == NONE { return .Some(r) }
+        }
+        if w.leaf == w.end.leaf { return .None }
+        w.leaf += 1
+        w.row = 0
+    }
+    .None
+}

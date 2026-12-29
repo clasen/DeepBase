@@ -1,0 +1,222 @@
+namespace deepblood
+
+/// Outcome of a write: done, or an ancestor of the key is stored as one value and the caller has to
+/// edit or expand it first.
+@derive(Copy, Eq)
+pub enum Write { Done, Ancestor }
+
+/// Stores `json` at `key`, replacing whatever was at or below it.
+pub fn Db.set(mut db: Db, f: [u8], wal: [u8], key: [u8], json: [u8]) -> Write fails { ValueError } {
+    let s = db.spot(f, wal, key)
+    if s.has_ancestor { return .Ancestor }
+    let known = db.enc.shapes.len()
+    db.val.clear()
+    let failed = try { db.enc.encode(json, mut db.val)?; Option<ValueError>.None } catch { e => .Some(e) }
+    if failed is .Some(e) {
+        db.enc.shapes.truncate(known)
+        fail e
+    }
+    for id in known..db.enc.shapes.len() {
+        push_op(mut db.log.pending, OP_SHAPE, db.enc.shapes.def(id))
+    }
+    if s.log_below || s.file_below {
+        // The value takes the place of the rows it replaces.
+        if db.oldest(f, wal, key) is .Some(r) { s.seq = r.seq }
+        db.clear_op(f, wal, key)
+        let (p, hit) = db.mem.seek(db.log, wal, key)
+        s.mem = p
+        s.hit = hit
+    }
+    if s.seq == 0 {
+        s.seq = db.vacant
+        db.vacant = 0
+    }
+    if s.seq == 0 {
+        s.seq = db.next_seq
+        db.next_seq += 1
+    }
+    db.put_val(s.mem, s.hit, key, s.seq)
+    .Done
+}
+
+/// Stores `db.val` at `key`.
+priv fn Db.put_val(mut db: Db, p: MemPos, hit: bool, key: [u8], seq: u64) {
+    let at = db.log.tail + db.log.pending.len()
+    push_op(mut db.log.pending, OP_PUT, key)
+    push_varint(mut db.log.pending, seq)
+    push_varint(mut db.log.pending, db.val.len())
+    db.log.pending.push_bytes(db.val)
+    db.mem.put(p, hit, at)
+}
+
+/// Removes the rows at and below `key`.
+pub fn Db.del(mut db: Db, f: [u8], wal: [u8], key: [u8]) -> Write {
+    let s = db.spot(f, wal, key)
+    if s.has_ancestor { return .Ancestor }
+    let seq = s.seq
+    if s.log_below || s.file_below {
+        if db.oldest(f, wal, key) is .Some(r) { seq = r.seq }
+        db.clear_op(f, wal, key)
+    }
+    if s.seq > 0 { db.del_row(f, wal, key) }
+    if seq > 0 { db.pass_on(f, wal, key, seq) }
+    .Done
+}
+
+/// Entries `pass_on` may look at to tell whether the row that went was the oldest of its group.
+const PASS_REACH: u64 = 256
+
+/// A group of rows sits among its siblings where its oldest row was inserted. When that row went
+/// from `key`, the next oldest one takes over its insertion number `seq`, so the group stays. Past
+/// `PASS_REACH` entries the group moves instead: emptying a large collection has to stay fast.
+priv fn Db.pass_on(mut db: Db, f: [u8], wal: [u8], key: [u8], seq: u64) {
+    let ends: Vec<u64> = []
+    let at = segment_end(key, 0)
+    while at < key.len() {
+        ends.push(at)
+        at = segment_end(key, at)
+    }
+    let reach = PASS_REACH
+    for i in 0..ends.len() {
+        let w = db.aged(f, wal, key[..ends[ends.len() - 1 - i]], reach)
+        let heir = Option<Row>.None
+        let age = NONE
+        while age > seq && w.next(db, f, wal, 0, age) is .Some(r) {
+            heir = .Some(r)
+            age = r.seq
+        }
+        if age < seq || w.reach == 0 { return }
+        reach = w.reach
+        if heir is .Some(r) {
+            let d = db.bytes(f, wal, r.src)
+            let own = std.bytes.Bytes.new()
+            r.push_key(d, 0, mut own)
+            let val = std.bytes.Bytes.new()
+            val.push_bytes(d[r.v_at..r.v_at + r.v_len])
+            db.val = move val
+            let (p, hit) = db.mem.seek(db.log, wal, own)
+            db.put_val(p, hit, own, seq)
+            return
+        }
+    }
+}
+
+/// Removes the row at `key` to store its parts instead; the first of them takes its place.
+pub fn Db.split(mut db: Db, f: [u8], wal: [u8], key: [u8]) {
+    let .Some(r) = db.lookup(f, wal, key) else { return }
+    db.vacant = r.seq
+    db.del_row(f, wal, key)
+}
+
+/// Removes the single row at `key`.
+pub fn Db.del_row(mut db: Db, _f: [u8], wal: [u8], key: [u8]) {
+    let (p, hit) = db.mem.seek(db.log, wal, key)
+    let at = db.log.tail + db.log.pending.len()
+    push_op(mut db.log.pending, OP_DEL, key)
+    db.mem.put(p, hit, at)
+}
+
+/// Removes every row strictly below `key`; the empty key empties the database.
+pub fn Db.clear_op(mut db: Db, f: [u8], wal: [u8], key: [u8]) {
+    let at = db.log.tail + db.log.pending.len()
+    push_op(mut db.log.pending, OP_CLEAR, key)
+    db.apply_clear(f, wal, key, at)
+}
+
+priv fn Db.apply_clear(mut db: Db, f: [u8], wal: [u8], key: [u8], at: u64) {
+    db.mem.clear_below(db.log, wal, key)
+    let p = db.base.seek(f, key)
+    if key.len() > 0 && db.base.row(f, p) is .Some(r) && r.key_is(f, key) { p = db.base.after(f, p) }
+    if db.base.row(f, p) is .Some(r) && r.key_opens(f, key) { db.mem.cut(db.log, wal, key, at) }
+}
+
+pub fn Db.has_changes(db: Db) -> bool { db.log.pending.len() > FRAME_HEADER }
+
+/// Fills in the frame header so the pending bytes can go to the log as they are.
+pub fn Db.seal(mut db: Db) {
+    let n = db.log.pending.len()
+    let crc = frame_crc(db.base.gen, db.log.tail, db.log.pending.view_range(FRAME_HEADER, n))
+    db.log.pending.put_u32_le(0, (n - FRAME_HEADER).to_u32())
+    db.log.pending.put_u32_le(4, crc)
+}
+
+/// The pending bytes are in the log: they become its committed tail.
+pub fn Db.committed(mut db: Db) {
+    db.log.tail += db.log.pending.len()
+    db.reset_pending()
+}
+
+priv fn Db.reset_pending(mut db: Db) {
+    // One huge transaction must not pin its buffer for the life of the process.
+    if db.log.pending.cap() > KEEP_BUFFER { db.log.pending = std.bytes.Bytes.new() }
+    db.log.pending.clear()
+    db.log.pending.resize(FRAME_HEADER, 0)
+    db.vacant = 0
+    db.tx_shapes = db.enc.shapes.len()
+}
+
+/// Capacity a reusable buffer may keep between calls.
+pub const KEEP_BUFFER: u64 = 1048576
+
+priv fn frame_crc(gen: u64, at: u64, body: [u8]) -> u32 {
+    std.hash.crc32c_from((gen.wrapping_mul(2654435761) ^ at).to_u32(), body)
+}
+
+/// Undoes the open transaction by replaying the committed log.
+pub fn Db.rollback(mut db: Db, f: [u8], wal: [u8]) {
+    if !db.has_changes() && db.enc.shapes.len() == db.tx_shapes { return }
+    let tail = db.log.tail
+    let base = db.base
+    db.restart(f, base)
+    let _ = db.replay(f, wal[..tail])
+}
+
+/// Starts over from the main file described by `base`, with an empty log.
+pub fn Db.restart(mut db: Db, f: [u8], base: Base) {
+    db.base = base
+    db.mem = Mem.new()
+    db.log.tail = LOG_START
+    db.next_seq = base.next_seq
+    let s = base.shapes
+    let n = if s.len == 0 { 0 } else { std.bytes.load_u32_le(f, s.at).to_u64() }
+    db.enc.shapes.truncate(0)
+    let from = s.at + 4 + n * 4
+    for i in 0..n {
+        let to = s.at + 4 + n * 4 + std.bytes.load_u32_le(f, s.at + 4 + i * 4).to_u64()
+        let _ = db.enc.shapes.add(f[from..to])
+        from = to
+    }
+    db.reset_pending()
+}
+
+/// Applies the committed frames of `wal` past the known tail; stops at the first one that is not
+/// whole. Returns the new tail.
+pub fn Db.replay(mut db: Db, f: [u8], wal: [u8]) -> u64 {
+    while db.log.tail + FRAME_HEADER < wal.len() {
+        let at = db.log.tail + FRAME_HEADER
+        let n = std.bytes.load_u32_le(wal, db.log.tail).to_u64()
+        if n == 0 || at + n > wal.len() { break }
+        if frame_crc(db.base.gen, db.log.tail, wal[at..at + n]) != std.bytes.load_u32_le(wal, db.log.tail + 4) { break }
+        // The frame is whole, so its operations count as committed before they are applied.
+        db.log.tail = at + n
+        while at < db.log.tail {
+            let o = Op.read(wal, at)
+            db.apply(f, wal, o, at)
+            at = o.next
+        }
+    }
+    db.tx_shapes = db.enc.shapes.len()
+    db.log.tail
+}
+
+priv fn Db.apply(mut db: Db, f: [u8], wal: [u8], o: Op, at: u64) {
+    let key = wal[o.k_at..o.k_at + o.k_len]
+    if o.kind == OP_SHAPE {
+        let _ = db.enc.shapes.add(key)
+        return
+    }
+    if o.kind == OP_CLEAR { return db.apply_clear(f, wal, key, at) }
+    let (p, hit) = db.mem.seek(db.log, wal, key)
+    db.mem.put(p, hit, at)
+    if o.kind == OP_PUT && o.seq >= db.next_seq { db.next_seq = o.seq + 1 }
+}

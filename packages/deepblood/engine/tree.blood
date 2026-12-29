@@ -1,0 +1,147 @@
+namespace deepblood
+
+/// The main file: two header slots, then leaves, one directory and one shape table, each written
+/// once and never changed in place. A checkpoint writes the new pieces into space the current
+/// header does not use and then replaces the older header slot.
+pub const FILE_START: u64 = 4096
+const HEADER_SLOT: u64 = 2048
+const HEADER_LEN: u64 = 100
+const MAGIC: [u8; 8] = b"DBLOOD\x00\x01"
+const DIR_ITEM: u64 = 12
+pub const ALIGN: u64 = 64
+
+@derive(Copy)
+pub struct Extent {
+    pub at: u64
+    pub len: u64
+    pub crc: u32
+}
+
+@derive(Copy)
+pub struct Base {
+    pub gen: u64
+    pub dir: Extent
+    pub shapes: Extent
+    pub next_seq: u64
+    /// Bytes in use, and the offset past the last one.
+    pub live: u64
+    pub end: u64
+}
+
+pub fn Base.empty() -> Base {
+    let none = Extent { at: 0, len: 0, crc: 0 }
+    Base { gen: 0, dir: none, shapes: none, next_seq: 1, live: FILE_START, end: FILE_START }
+}
+
+pub fn Base.push(b: Base, mut out: std.bytes.Bytes) {
+    let start = out.len()
+    out.push_bytes(MAGIC)
+    out.push_u64_le(b.gen)
+    push_extent(mut out, b.dir)
+    push_extent(mut out, b.shapes)
+    out.push_u64_le(b.next_seq)
+    out.push_u64_le(b.live)
+    out.push_u64_le(b.end)
+    out.resize(start + HEADER_LEN - 4, 0)
+    out.push_u32_le(std.hash.crc32c(out.view_range(start, out.len())))
+}
+
+priv fn push_extent(mut out: std.bytes.Bytes, x: Extent) {
+    out.push_u64_le(x.at)
+    out.push_u64_le(x.len)
+    out.push_u32_le(x.crc)
+}
+
+priv fn read_extent(f: [u8], at: u64) -> Extent {
+    Extent { at: std.bytes.load_u64_le(f, at), len: std.bytes.load_u64_le(f, at + 8), crc: std.bytes.load_u32_le(f, at + 16) }
+}
+
+priv fn read_header(f: [u8], at: u64) -> Option<Base> {
+    if f.len() < at + HEADER_LEN || !std.bytes.starts_with(f[at..], MAGIC) { return .None }
+    let body = f[at..at + HEADER_LEN - 4]
+    if std.hash.crc32c(body) != std.bytes.load_u32_le(f, at + HEADER_LEN - 4) { return .None }
+    let b = Base {
+        gen: std.bytes.load_u64_le(f, at + 8),
+        dir: read_extent(f, at + 16),
+        shapes: read_extent(f, at + 36),
+        next_seq: std.bytes.load_u64_le(f, at + 56),
+        live: std.bytes.load_u64_le(f, at + 64),
+        end: std.bytes.load_u64_le(f, at + 72),
+    }
+    if b.end > f.len() { return .None }
+    .Some(b)
+}
+
+@inline
+pub fn header_slot(gen: u64) -> u64 { gen % 2 * HEADER_SLOT }
+
+/// The newest header that is whole. `.None` when neither slot is.
+pub fn Base.read(f: [u8]) -> Option<Base> {
+    let a = read_header(f, 0)
+    let b = read_header(f, HEADER_SLOT)
+    if a is .Some(x) {
+        if b is .Some(y) { return .Some(if x.gen > y.gen { x } else { y }) }
+        return a
+    }
+    b
+}
+
+/// The header of generation `gen`. A writer may already have written the next one to the other slot.
+pub fn Base.at(f: [u8], gen: u64) -> Option<Base> {
+    let b = read_header(f, header_slot(gen))
+    if b is .Some(x) && x.gen == gen { b } else { .None }
+}
+
+/// Whether the bytes of `x` lie inside the tree and still have the checksum they were written with.
+pub fn Base.intact(b: Base, f: [u8], x: Extent) -> bool {
+    if x.len == 0 { return true }
+    if x.at < FILE_START || x.at > b.end || x.len > b.end - x.at { return false }
+    std.hash.crc32c(f[x.at..x.at + x.len]) == x.crc
+}
+
+pub fn Base.leaves(b: Base, f: [u8]) -> u64 {
+    if b.dir.len == 0 { 0 } else { std.bytes.load_u32_le(f, b.dir.at).to_u64() }
+}
+
+@inline
+priv fn Base.item(b: Base, f: [u8], i: u64) -> u64 {
+    b.dir.at + std.bytes.load_u32_le(f, b.dir.at + 4 + i * 4).to_u64()
+}
+
+/// Leaf `i` covers keys from its separator up to the next one.
+@inline
+pub fn Base.separator(b: Base, f: [u8], i: u64) -> [u8] {
+    f[b.item(f, i) + DIR_ITEM..b.item(f, i + 1)]
+}
+
+pub fn Base.leaf_extent(b: Base, f: [u8], i: u64) -> Extent {
+    let at = b.item(f, i)
+    Extent {
+        at: std.bytes.load_u32_le(f, at).to_u64() * ALIGN,
+        len: std.bytes.load_u32_le(f, at + 4).to_u64(),
+        crc: std.bytes.load_u32_le(f, at + 8),
+    }
+}
+
+@inline
+pub fn Base.leaf(b: Base, f: [u8], i: u64) -> Leaf {
+    Leaf.open(f, std.bytes.load_u32_le(f, b.item(f, i)).to_u64() * ALIGN)
+}
+
+/// The leaf that covers `key`. Needs at least one leaf.
+pub fn Base.leaf_for(b: Base, f: [u8], key: [u8]) -> u64 {
+    let lo: u64 = 0
+    let hi = b.leaves(f)
+    while hi - lo > 1 {
+        let mid = lo + hi >> 1
+        if std.bytes.cmp(b.separator(f, mid), key) is .Greater { hi = mid } else { lo = mid }
+    }
+    lo
+}
+
+pub fn push_dir_item(mut out: std.bytes.Bytes, x: Extent, sep: [u8]) {
+    out.push_u32_le((x.at / ALIGN).to_u32())
+    out.push_u32_le(x.len.to_u32())
+    out.push_u32_le(x.crc)
+    out.push_bytes(sep)
+}

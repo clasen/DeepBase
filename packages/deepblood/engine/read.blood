@@ -1,0 +1,205 @@
+namespace deepblood
+
+/// What a read found; the first byte of its result.
+pub const FOUND_NONE: u8 = 0
+pub const FOUND_VALUE: u8 = 1
+/// The value of a strict ancestor. The next byte counts the path segments that lead to it.
+pub const FOUND_ANCESTOR: u8 = 2
+
+/// Appends what is stored at `key`.
+pub fn Db.get(db: Db, f: [u8], wal: [u8], key: [u8], mut out: std.bytes.Bytes) {
+    if key.len() > 0 {
+        if db.lookup(f, wal, key) is .Some(r) {
+            out.push_byte(FOUND_VALUE)
+            out.push_bytes(db.bytes(f, wal, r.src)[r.v_at..r.v_at + r.v_len])
+            return
+        }
+    }
+    let rows = db.collect(f, wal, key)
+    if rows.len() > 0 || key.len() == 0 {
+        out.push_byte(FOUND_VALUE)
+        rows.sort_unstable_by { a, b => a.seq.cmp(b.seq) }
+        db.assemble(f, wal, key.len(), rows, mut out)
+        return
+    }
+    if db.ancestor(f, wal, key) is .Some(found) {
+        let n: u64 = 0
+        let at: u64 = 0
+        while at < found.1 {
+            at = segment_end(key, at)
+            n += 1
+        }
+        out.push_byte(FOUND_ANCESTOR)
+        push_varint(mut out, n)
+        out.push_bytes(db.bytes(f, wal, found.0.src)[found.0.v_at..found.0.v_at + found.0.v_len])
+        return
+    }
+    out.push_byte(FOUND_NONE)
+}
+
+priv fn Db.collect(db: Db, f: [u8], wal: [u8], key: [u8]) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let c = db.below(f, wal, key)
+    while c.next(db, f, wal) is .Some(r) { rows.push(r) }
+    rows
+}
+
+/// Node of the object being rebuilt from its rows. `row` is NONE for an inner object.
+@derive(Copy)
+priv struct Node {
+    name_at: u64
+    name_end: u64
+    next: u64
+    first: u64
+    last: u64
+    count: u64
+    row: u64
+}
+
+/// Appends the object that `rows`, in insertion order, describe below the first `skip` key bytes.
+/// Fields appear in the order their first row was inserted.
+pub fn Db.assemble(db: Db, f: [u8], wal: [u8], skip: u64, rows: Vec<Row>, mut out: std.bytes.Bytes) {
+    let start = out.len()
+    out.push_byte(TAG_OBJECT)
+    push_varint(mut out, rows.len())
+    let key = std.bytes.Bytes.with_capacity(64)
+    let flat = true
+    for r in rows {
+        key.clear()
+        r.push_key(db.bytes(f, wal, r.src), skip, mut key)
+        if segment_end(key, 0) != key.len() {
+            flat = false
+            break
+        }
+        push_segment_string(mut out, key.view_range(0, key.len() - 1))
+    }
+    if !flat {
+        out.truncate(start)
+        return db.assemble_tree(f, wal, skip, rows, mut out)
+    }
+    for r in rows { out.push_bytes(db.bytes(f, wal, r.src)[r.v_at..r.v_at + r.v_len]) }
+}
+
+priv fn Db.assemble_tree(db: Db, f: [u8], wal: [u8], skip: u64, rows: Vec<Row>, mut out: std.bytes.Bytes) {
+    let names = std.bytes.Bytes.new()
+    let nodes: Vec<Node> = [Node { name_at: 0, name_end: 0, next: NONE, first: NONE, last: NONE, count: 0, row: NONE }]
+    let inner: Map<Vec<u8>, u64> = Map.new()
+    let key = std.bytes.Bytes.with_capacity(64)
+    for i in 0..rows.len() {
+        key.clear()
+        rows[i].push_key(db.bytes(f, wal, rows[i].src), skip, mut key)
+        let parent: u64 = 0
+        let at: u64 = 0
+        while at < key.len() {
+            let end = segment_end(key, at)
+            let leaf = end == key.len()
+            let known = if leaf { Option<u64>.None } else { inner.index_of_slice_opt(key.view_range(0, end)) }
+            if known is .Some(k) {
+                parent = inner.values_view()[k]
+            } else {
+                let id = nodes.len()
+                let name_at = names.len()
+                push_segment_string(mut names, key.view_range(at, end - 1))
+                nodes.push(Node { name_at, name_end: names.len(), next: NONE, first: NONE, last: NONE, count: 0, row: if leaf { i } else { NONE } })
+                if nodes[parent].count == 0 {
+                    nodes[parent].first = id
+                } else {
+                    let last = nodes[parent].last
+                    nodes[last].next = id
+                }
+                nodes[parent].last = id
+                nodes[parent].count += 1
+                if !leaf { inner.insert(key.view_range(0, end).to_vec(), id) }
+                parent = id
+            }
+            at = end
+        }
+    }
+    db.push_node(f, wal, rows, nodes, names, 0, mut out)
+}
+
+priv fn Db.push_node(db: Db, f: [u8], wal: [u8], rows: Vec<Row>, nodes: Vec<Node>, names: std.bytes.Bytes, id: u64, mut out: std.bytes.Bytes) {
+    if nodes[id].row != NONE {
+        let r = rows[nodes[id].row]
+        out.push_bytes(db.bytes(f, wal, r.src)[r.v_at..r.v_at + r.v_len])
+        return
+    }
+    out.push_byte(TAG_OBJECT)
+    push_varint(mut out, nodes[id].count)
+    let c = nodes[id].first
+    while c != NONE {
+        out.push_bytes(names.view_range(nodes[c].name_at, nodes[c].name_end))
+        c = nodes[c].next
+    }
+    c = nodes[id].first
+    while c != NONE {
+        db.push_node(f, wal, rows, nodes, names, c, mut out)
+        c = nodes[c].next
+    }
+}
+
+/// Appends the name of the oldest child of `key`, or of its newest one when `newest`. A child is as
+/// old as its oldest row. Appends nothing when no row lies below `key`.
+pub fn Db.boundary(db: Db, f: [u8], wal: [u8], key: [u8], newest: bool, mut out: std.bytes.Bytes) {
+    let child = std.bytes.Bytes.new()
+    if newest {
+        db.newest_child(f, wal, key, mut child)
+    } else if db.oldest(f, wal, key) is .Some(r) {
+        r.push_key(db.bytes(f, wal, r.src), 0, mut child)
+    }
+    if child.len() > 0 { push_segment_string(mut out, child.view_range(key.len(), segment_end(child, key.len()) - 1)) }
+}
+
+/// The oldest row below `key`.
+pub fn Db.oldest(db: Db, f: [u8], wal: [u8], key: [u8]) -> Option<Row> {
+    let w = db.aged(f, wal, key, NONE)
+    let best = Option<Row>.None
+    let age = NONE
+    while w.next(db, f, wal, 0, age) is .Some(r) {
+        best = .Some(r)
+        age = r.seq
+    }
+    best
+}
+
+/// Leaves the key of the newest child of `key`, or of a row below it, in `child`.
+priv fn Db.newest_child(db: Db, f: [u8], wal: [u8], key: [u8], mut child: std.bytes.Bytes) {
+    // The child with the newest row is usually the answer, and always a bound that skips most leaves.
+    let w = db.aged(f, wal, key, NONE)
+    let top = Option<Row>.None
+    let age: u64 = 0
+    while w.next(db, f, wal, age, NONE) is .Some(r) {
+        top = .Some(r)
+        age = r.seq
+    }
+    let .Some(last) = top else { return }
+    last.push_key(db.bytes(f, wal, last.src), 0, mut child)
+    if segment_end(child, key.len()) == child.len() { return }
+    child.resize(segment_end(child, key.len()), 0)
+    age = db.age_of(f, wal, child, 0)
+
+    let seen = std.bytes.Bytes.new()
+    seen.push_bytes(child)
+    w = db.aged(f, wal, key, NONE)
+    while w.next(db, f, wal, age, NONE) is .Some(r) {
+        let d = db.bytes(f, wal, r.src)
+        if r.key_opens(d, seen) { continue }
+        seen.clear()
+        r.push_key(d, 0, mut seen)
+        seen.resize(segment_end(seen, key.len()), 0)
+        let own = if seen.len() == r.key_len() { r.seq } else { db.age_of(f, wal, seen, age) }
+        if own > age {
+            age = own
+            child.clear()
+            child.push_bytes(seen)
+        }
+    }
+}
+
+/// Insertion number of the oldest row below `key`, or any that is not above `enough`.
+priv fn Db.age_of(db: Db, f: [u8], wal: [u8], key: [u8], enough: u64) -> u64 {
+    let w = db.aged(f, wal, key, NONE)
+    let age = NONE
+    while age > enough && w.next(db, f, wal, 0, age) is .Some(r) { age = r.seq }
+    age
+}

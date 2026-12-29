@@ -1,0 +1,397 @@
+namespace deepblood
+
+// Steps arrive as an encoded array of `[kind, number, [field segments], [values]]`.
+const STEP_WHERE: u64 = 0
+const STEP_ORDER: u64 = 1
+const STEP_SKIP: u64 = 2
+const STEP_TAKE: u64 = 3
+
+// `number` of a `where` step.
+const WHERE_ANY: u64 = 0
+const WHERE_NONE: u64 = 1
+const WHERE_GT: u64 = 2
+const WHERE_GE: u64 = 3
+const WHERE_LT: u64 = 4
+
+/// Only JavaScript can evaluate the query with the exact result.
+@derive(Copy, Eq)
+pub enum QueryError { Unsupported }
+
+priv struct Step {
+    kind: u64
+    number: u64
+    path: Vec<Field>
+    /// Offsets of the compared values in the encoded steps.
+    values: Vec<u64>
+}
+
+@derive(Copy, Eq)
+priv enum KeyKind { Missing, Number, Text, Other }
+
+@derive(Copy)
+priv struct Record {
+    src: Source
+    /// The value was put together from several rows and lives in the scratch buffer.
+    built: bool
+    at: u64
+    id_at: u64
+    id_end: u64
+    order: u64
+    kind: KeyKind
+    num: f64
+    text_at: u64
+}
+
+/// Everything a running query owns besides the steps.
+priv struct Work {
+    built: std.bytes.Bytes
+    ids: std.bytes.Bytes
+    found: Vec<Record>
+}
+
+/// Appends how many records of the object at `key` pass `steps`, then the id and value of each.
+/// Records are read in id order, the order `Object.keys(x).sort()` gives.
+pub fn Db.query(db: Db, f: [u8], wal: [u8], key: [u8], steps: [u8], mut out: std.bytes.Bytes) fails { ValueError, QueryError } {
+    let q = std.bytes.Bytes.new()
+    let encoder = Encoder.new()
+    encoder.encode(steps, mut q)?
+    let plan = read_steps(q)
+    // Steps before the first sort run while the rows are read.
+    let streamed: u64 = 0
+    while streamed < plan.len() && plan[streamed].kind != STEP_ORDER { streamed += 1 }
+    let w = Work { built: std.bytes.Bytes.new(), ids: std.bytes.Bytes.new(), found: [] }
+    let sink = Sink { streamed, best: NONE, kind: .Missing, bar: Option<Record>.None }
+    if streamed < plan.len() { sink.best = best_count(plan, streamed + 1) }
+
+    if key.len() > 0 && db.lookup(f, wal, key) is .Some(r) {
+        db.query_value(f, wal, q, mut plan, mut sink, mut w, r.src, r.v_at)?
+    } else if key.len() > 0 && db.ancestor(f, wal, key) is .Some(found) {
+        let d = db.bytes(f, wal, found.0.src)
+        let at = found.0.v_at
+        let from = found.1
+        while from < key.len() {
+            let to = segment_end(key, from)
+            let name = std.bytes.Bytes.new()
+            push_segment_string(mut name, key[from..to - 1])
+            let field = Field { name: name.view_of().to_vec() }
+            at = field_at(db.enc.shapes, d, at, mut field)
+            if at == NONE { fail .Unsupported }
+            from = to
+        }
+        db.query_value(f, wal, q, mut plan, mut sink, mut w, found.0.src, at)?
+    } else {
+        db.query_rows(f, wal, key, q, mut plan, mut sink, mut w)?
+    }
+
+    for i in streamed..plan.len() { db.run_step(f, wal, q, mut plan, i, mut w)? }
+    push_varint(mut out, w.found.len())
+    for r in w.found {
+        push_segment_string(mut out, w.ids.view_range(r.id_at, r.id_end))
+        let d = db.record_bytes(f, wal, w.built, r)
+        out.push_bytes(d[r.at..skip_value(db.enc.shapes, d, r.at)])
+    }
+}
+
+priv fn read_steps(q: [u8]) -> Vec<Step> {
+    let none = Shapes.new()
+    let plan: Vec<Step> = []
+    let list = varint_at(q, 1)
+    let at = list.at
+    for _i in 0..list.v {
+        // Each step is an array of four, so its first item starts two bytes in.
+        let kind_at = at + 2
+        let number_from = skip_value(none, q, kind_at)
+        let path_at = skip_value(none, q, number_from)
+        let segments = varint_at(q, path_at + 1)
+        let step = Step { kind: q[kind_at].to_u64(), number: number_at(q, number_from).to_u64(), path: [], values: [] }
+        at = segments.at
+        for _k in 0..segments.v {
+            let end = string_end(q, at)
+            step.path.push(Field { name: q[at..end].to_vec() })
+            at = end
+        }
+        let values = varint_at(q, at + 1)
+        at = values.at
+        for _k in 0..values.v {
+            step.values.push(at)
+            at = skip_value(none, q, at)
+        }
+        plan.push(move step)
+    }
+    plan
+}
+
+/// How many of the first sorted records the steps from `from` on can use.
+priv fn best_count(plan: Vec<Step>, from: u64) -> u64 {
+    let skipped: u64 = 0
+    let i = from
+    while i < plan.len() && plan[i].kind == STEP_SKIP {
+        skipped += plan[i].number
+        i += 1
+    }
+    if i < plan.len() && plan[i].kind == STEP_TAKE { skipped + plan[i].number } else { NONE }
+}
+
+/// Where records go once read: through the streamed steps, then to the found ones.
+priv struct Sink {
+    streamed: u64
+    /// Only this many records, in sort order, can reach the result.
+    best: u64
+    /// Kind of the sort keys met so far.
+    kind: KeyKind
+    /// The worst of the best so far, once there are enough to turn others away.
+    bar: Option<Record>
+}
+
+@inline
+priv fn Db.record_bytes(db: Db, f: [u8], wal: [u8], built: std.bytes.Bytes, r: Record) -> [u8] from { db, f, wal, built } {
+    if r.built { built.view_of() } else { db.bytes(f, wal, r.src) }
+}
+
+/// Offers one record. Returns whether more can follow.
+priv fn Db.offer(db: Db, f: [u8], wal: [u8], q: [u8], mut plan: Vec<Step>, mut sink: Sink, mut w: Work, rec: Record, id: [u8]) -> bool fails { QueryError } {
+    let r = rec
+    let last = false
+    for i in 0..sink.streamed {
+        if plan[i].kind == STEP_WHERE {
+            if !matches(db.enc.shapes, db.record_bytes(f, wal, w.built, r), r.at, mut plan[i], q)? { return true }
+        } else if plan[i].kind == STEP_SKIP {
+            if plan[i].number > 0 {
+                plan[i].number -= 1
+                return true
+            }
+        } else {
+            if plan[i].number == 0 { return false }
+            plan[i].number -= 1
+            last = last || plan[i].number == 0
+        }
+    }
+    if sink.streamed < plan.len() {
+        db.read_key(f, wal, mut plan[sink.streamed], w.built, mut r)?
+        if !same_kind(mut sink.kind, r) { fail .Unsupported }
+        if sink.best == 0 { return !last }
+        let desc = plan[sink.streamed].number == 1
+        if sink.bar is .Some(bar) && !(db.compare(f, wal, w.built, desc, r, bar) is .Less) { return !last }
+    }
+    r.id_at = w.ids.len()
+    w.ids.push_bytes(id)
+    r.id_end = w.ids.len()
+    w.found.push(r)
+    if sink.best < NONE / 4 && w.found.len() >= sink.best * 2 + 64 {
+        db.sort(f, wal, w.built, plan[sink.streamed].number == 1, mut w.found)
+        w.found.truncate(sink.best)
+        sink.bar = .Some(w.found[sink.best - 1])
+    }
+    !last
+}
+
+/// Notes the kind of `r`. JavaScript leaves values of different types in an order that depends on its
+/// sort algorithm, so mixing them is not supported here. Missing fields order against anything.
+priv fn same_kind(mut seen: KeyKind, r: Record) -> bool {
+    if r.kind is .Missing { return true }
+    if seen is .Missing { seen = r.kind }
+    seen == r.kind
+}
+
+/// Records stored as fields of one value.
+priv fn Db.query_value(db: Db, f: [u8], wal: [u8], q: [u8], mut plan: Vec<Step>, mut sink: Sink, mut w: Work, src: Source, at: u64) fails { QueryError } {
+    let d = db.bytes(f, wal, src)
+    let s = db.enc.shapes
+    let t = d[at]
+    let fields: Vec<(u64, u64)> = []
+    let names = d
+    let name_at: u64 = 0
+    let value_at: u64 = 0
+    let n: u64 = 0
+    if t == TAG_SHAPE8 || t == TAG_SHAPE16 {
+        let id = if t == TAG_SHAPE8 { d[at + 1].to_u64() } else { std.bytes.load_u16_le(d, at + 1).to_u64() }
+        names = s.def(id)
+        n = s.counts[id]
+        value_at = if t == TAG_SHAPE8 { at + 2 } else { at + 3 }
+    } else if t == TAG_OBJECT {
+        let count = varint_at(d, at + 1)
+        n = count.v
+        name_at = count.at
+        value_at = skip_values(s, d, name_at, n)
+    } else {
+        fail .Unsupported
+    }
+    for _i in 0..n {
+        fields.push((name_at, value_at))
+        name_at = string_end(names, name_at)
+        value_at = skip_value(s, d, value_at)
+    }
+    fields.sort_unstable_by { a, b => compare_strings(names, a.0, names, b.0) }
+    let id = std.bytes.Bytes.new()
+    for i in 0..n {
+        id.clear()
+        push_string_segment(mut id, names, fields[i].0)
+        if !db.offer(f, wal, q, mut plan, mut sink, mut w, new_record(src, false, fields[i].1, i), id)? { return }
+    }
+}
+
+priv fn new_record(src: Source, built: bool, at: u64, order: u64) -> Record {
+    Record { src, built, at, id_at: 0, id_end: 0, order, kind: .Missing, num: 0.0, text_at: 0 }
+}
+
+/// Records stored in rows of their own, or spread over one row per field.
+priv fn Db.query_rows(db: Db, f: [u8], wal: [u8], key: [u8], q: [u8], mut plan: Vec<Step>, mut sink: Sink, mut w: Work) fails { QueryError } {
+    let skip = key.len()
+    let c = db.below(f, wal, key)
+    let name = std.bytes.Bytes.with_capacity(64)
+    let other = std.bytes.Bytes.with_capacity(64)
+    let order: u64 = 0
+    let next = c.next(db, f, wal)
+    while next is .Some(r) {
+        name.clear()
+        r.push_key(db.bytes(f, wal, r.src), skip, mut name)
+        let end = segment_end(name, 0)
+        let rec = new_record(r.src, false, r.v_at, order)
+        order += 1
+        if end == name.len() {
+            next = c.next(db, f, wal)
+        } else {
+            name.truncate(end)
+            let rows: Vec<Row> = [r]
+            loop () {
+                next = c.next(db, f, wal)
+                if next is .Some(x) {
+                    other.clear()
+                    x.push_key(db.bytes(f, wal, x.src), skip, mut other)
+                    if std.bytes.starts_with(other, name) {
+                        rows.push(x)
+                        continue()
+                    }
+                }
+                break
+            }
+            rows.sort_unstable_by { a, b => a.seq.cmp(b.seq) }
+            rec.built = true
+            rec.at = w.built.len()
+            db.assemble(f, wal, skip + end, rows, mut w.built)
+        }
+        let kept = w.found.len()
+        if !db.offer(f, wal, q, mut plan, mut sink, mut w, rec, name.view_range(0, end - 1))? { return }
+        if rec.built && w.found.len() == kept { w.built.truncate(rec.at) }
+    }
+}
+
+/// Runs a step over the records found.
+priv fn Db.run_step(db: Db, f: [u8], wal: [u8], q: [u8], mut plan: Vec<Step>, i: u64, mut w: Work) fails { QueryError } {
+    let found = std.mem.take(mut w.found)
+    if plan[i].kind == STEP_WHERE {
+        let kept: u64 = 0
+        for k in 0..found.len() {
+            let r = found[k]
+            if matches(db.enc.shapes, db.record_bytes(f, wal, w.built, r), r.at, mut plan[i], q)? {
+                found[kept] = r
+                kept += 1
+            }
+        }
+        found.truncate(kept)
+    } else if plan[i].kind == STEP_ORDER {
+        let kind: KeyKind = .Missing
+        for k in 0..found.len() {
+            let r = found[k]
+            db.read_key(f, wal, mut plan[i], w.built, mut r)?
+            if !same_kind(mut kind, r) { fail .Unsupported }
+            r.order = k
+            found[k] = r
+        }
+        db.sort(f, wal, w.built, plan[i].number == 1, mut found)
+    } else if plan[i].kind == STEP_SKIP {
+        let n = std.num.min(plan[i].number, found.len())
+        let rest = found.len() - n
+        found.copy_within(0, n, rest)
+        found.truncate(rest)
+    } else {
+        found.truncate(std.num.min(plan[i].number, found.len()))
+    }
+    w.found = found
+}
+
+/// Offset of the value at `path` in the record at `from`, or NONE.
+priv fn locate(s: Shapes, d: [u8], from: u64, mut path: Vec<Field>) -> u64 fails { QueryError } {
+    let at = from
+    for i in 0..path.len() {
+        // Arrays have fields too: their indexes and "length".
+        if d[at] == TAG_ARRAY { fail .Unsupported }
+        at = field_at(s, d, at, mut path[i])
+        if at == NONE { return NONE }
+    }
+    at
+}
+
+priv fn matches(s: Shapes, d: [u8], from: u64, mut step: Step, q: [u8]) -> bool fails { QueryError } {
+    let at = locate(s, d, from, mut step.path)?
+    if at == NONE { return false }
+    if step.number <= WHERE_NONE {
+        // Equal scalars have equal bytes, and no encoded value is a prefix of another.
+        let any = for v in step.values {
+            if std.bytes.starts_with(d[at..], q[v..skip_value(s, q, v)]) { break true }
+        } else { false }
+        return any == (step.number == WHERE_ANY)
+    }
+    let v = step.values[0]
+    let order = if is_number(d[at]) && is_number(q[v]) {
+        compare_numbers(number_at(d, at), number_at(q, v))
+    } else if is_string(d[at]) && is_string(q[v]) {
+        compare_strings(d, at, q, v)
+    } else {
+        return false
+    }
+    if step.number == WHERE_GT { order is .Greater } else if step.number == WHERE_GE { !(order is .Less) } else if step.number == WHERE_LT { order is .Less } else { !(order is .Greater) }
+}
+
+@inline
+priv fn compare_numbers(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+/// Compares two encoded strings by UTF-16 unit, as JavaScript does.
+priv fn compare_strings(a: [u8], a_at: u64, b: [u8], b_at: u64) -> Ordering {
+    if a[a_at] != TAG_UTF16 && b[b_at] != TAG_UTF16 {
+        return compare_utf8(string_bytes(a, a_at), string_bytes(b, b_at))
+    }
+    let x = std.bytes.Bytes.new()
+    let y = std.bytes.Bytes.new()
+    push_string_segment(mut x, a, a_at)
+    push_string_segment(mut y, b, b_at)
+    std.bytes.cmp(x, y)
+}
+
+/// Reads what `orderBy` compares into `r`.
+priv fn Db.read_key(db: Db, f: [u8], wal: [u8], mut step: Step, built: std.bytes.Bytes, mut r: Record) fails { QueryError } {
+    let d = db.record_bytes(f, wal, built, r)
+    let at = locate(db.enc.shapes, d, r.at, mut step.path)?
+    r.kind = .Missing
+    if at == NONE || d[at] == TAG_NULL { return }
+    if is_number(d[at]) {
+        r.kind = .Number
+        r.num = number_at(d, at)
+    } else if is_string(d[at]) {
+        r.kind = .Text
+        r.text_at = at
+    } else {
+        r.kind = .Other
+    }
+}
+
+/// Orders two records by the key read into them, and by their previous order when it ties.
+priv fn Db.compare(db: Db, f: [u8], wal: [u8], built: std.bytes.Bytes, desc: bool, a: Record, b: Record) -> Ordering {
+    let by_key: Ordering = if a.kind is .Missing || b.kind is .Missing {
+        if a.kind is .Missing && b.kind is .Missing { .Equal } else if a.kind is .Missing { .Greater } else { .Less }
+    } else if a.kind is .Number {
+        compare_numbers(a.num, b.num)
+    } else if a.kind is .Text {
+        compare_strings(db.record_bytes(f, wal, built, a), a.text_at, db.record_bytes(f, wal, built, b), b.text_at)
+    } else {
+        .Equal
+    }
+    if by_key is .Equal { return a.order.cmp(b.order) }
+    if desc { by_key.reverse() } else { by_key }
+}
+
+priv fn Db.sort(db: Db, f: [u8], wal: [u8], built: std.bytes.Bytes, desc: bool, mut found: Vec<Record>) {
+    found.sort_unstable_by { a, b => db.compare(f, wal, built, desc, a, b) }
+}

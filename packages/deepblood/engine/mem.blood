@@ -1,0 +1,228 @@
+namespace deepblood
+
+/// The log: a header, then frames. A frame is one transaction, its length and checksum followed by
+/// its operations, written with a single call. A torn or foreign frame fails its checksum, so the
+/// valid prefix of the log is always a prefix of the committed transactions.
+pub const LOG_START: u64 = 32
+pub const FRAME_HEADER: u64 = 8
+
+pub const OP_PUT: u8 = 1
+pub const OP_DEL: u8 = 2
+/// Removes every row strictly below the key.
+pub const OP_CLEAR: u8 = 3
+/// Adds the next shape; the definition sits where a key would.
+pub const OP_SHAPE: u8 = 4
+
+const CHUNK: u64 = 256
+
+@derive(Copy)
+pub struct Op {
+    pub kind: u8
+    pub k_at: u64
+    pub k_len: u64
+    pub seq: u64
+    pub v_at: u64
+    pub v_len: u64
+    pub next: u64
+}
+
+pub fn Op.read(d: [u8], at: u64) -> Op {
+    let kind = d[at]
+    let k = varint_at(d, at + 1)
+    let end = k.at + k.v
+    if kind != OP_PUT { return Op { kind, k_at: k.at, k_len: k.v, seq: 0, v_at: end, v_len: 0, next: end } }
+    let s = varint_at(d, end)
+    let v = varint_at(d, s.at)
+    Op { kind, k_at: k.at, k_len: k.v, seq: s.v, v_at: v.at, v_len: v.v, next: v.at + v.v }
+}
+
+pub fn push_op(mut out: std.bytes.Bytes, kind: u8, key: [u8]) {
+    out.push_byte(kind)
+    push_varint(mut out, key.len())
+    out.push_bytes(key)
+}
+
+/// Committed log bytes, then the operations of the open transaction, addressed as one range.
+pub struct Log {
+    /// End of the committed part.
+    pub tail: u64
+    pub pending: std.bytes.Bytes
+}
+
+/// The op at log offset `at`, with offsets relative to its own buffer.
+@inline
+pub fn Log.op(l: Log, wal: [u8], at: u64) -> Op {
+    if at < l.tail { Op.read(wal, at) } else { Op.read(l.pending, at - l.tail) }
+}
+
+@inline
+pub fn Log.key(l: Log, wal: [u8], at: u64) -> [u8] {
+    if at < l.tail {
+        let k = varint_at(wal, at + 1)
+        return wal[k.at..k.at + k.v]
+    }
+    let k = varint_at(l.pending, at - l.tail + 1)
+    l.pending.view_range(k.at, k.at + k.v)
+}
+
+pub fn Log.row(l: Log, wal: [u8], at: u64) -> Row {
+    let o = l.op(wal, at)
+    Row { src: if at < l.tail { .Log } else { .Pending }, p_at: 0, p_len: 0, k_at: o.k_at, k_len: o.k_len, seq: o.seq, v_at: o.v_at, v_len: o.v_len }
+}
+
+@derive(Copy)
+pub struct MemPos {
+    pub c: u64
+    pub i: u64
+}
+
+/// What the log changes relative to the main file: the newest op of every touched key in key order,
+/// as log offsets, plus the subtrees whose rows in the main file are gone.
+pub struct Mem {
+    chunks: Vec<Vec<u32>>
+    /// Offsets of OP_CLEAR ops in key order. None lies below another.
+    pub cuts: Vec<u32>
+}
+
+pub fn Mem.new() -> Mem { Mem { chunks: [], cuts: [] } }
+
+pub fn Mem.is_empty(m: Mem) -> bool { m.chunks.len() == 0 && m.cuts.len() == 0 }
+
+/// First position whose key is not below `key`, and whether it is `key` itself.
+pub fn Mem.seek(m: Mem, l: Log, wal: [u8], key: [u8]) -> (MemPos, bool) {
+    if m.chunks.len() == 0 { return (MemPos { c: 0, i: 0 }, false) }
+    let lo: u64 = 0
+    let hi = m.chunks.len()
+    while hi - lo > 1 {
+        let mid = lo + hi >> 1
+        if std.bytes.cmp(l.key(wal, m.chunks[mid][0].to_u64()), key) is .Greater { hi = mid } else { lo = mid }
+    }
+    let c = lo
+    lo = 0
+    hi = m.chunks[c].len()
+    while lo < hi {
+        let mid = lo + hi >> 1
+        match std.bytes.cmp(l.key(wal, m.chunks[c][mid].to_u64()), key) {
+            .Less => lo = mid + 1
+            .Equal => return (MemPos { c, i: mid }, true)
+            .Greater => hi = mid
+        }
+    }
+    (m.settle(MemPos { c, i: lo }), false)
+}
+
+/// Moves a position past the end of its chunk to the start of the next one.
+@inline
+priv fn Mem.settle(m: Mem, p: MemPos) -> MemPos {
+    if p.c < m.chunks.len() && p.i >= m.chunks[p.c].len() { MemPos { c: p.c + 1, i: 0 } } else { p }
+}
+
+@inline
+pub fn Mem.at(m: Mem, p: MemPos) -> u64 { m.chunks[p.c][p.i].to_u64() }
+
+@inline
+pub fn Mem.done(m: Mem, p: MemPos) -> bool { p.c >= m.chunks.len() }
+
+@inline
+pub fn Mem.after(m: Mem, p: MemPos) -> MemPos { m.settle(MemPos { c: p.c, i: p.i + 1 }) }
+
+pub fn Mem.first(_m: Mem) -> MemPos { MemPos { c: 0, i: 0 } }
+
+pub fn Mem.end(m: Mem) -> MemPos { MemPos { c: m.chunks.len(), i: 0 } }
+
+@inline
+pub fn MemPos.is(a: MemPos, b: MemPos) -> bool { a.c == b.c && a.i == b.i }
+
+/// The position before `p`, or `.None` at the start.
+pub fn Mem.before(m: Mem, p: MemPos) -> Option<MemPos> {
+    if p.i > 0 { return .Some(MemPos { c: p.c, i: p.i - 1 }) }
+    if p.c == 0 { return .None }
+    .Some(MemPos { c: p.c - 1, i: m.chunks[p.c - 1].len() - 1 })
+}
+
+/// Stores op `at` at the position `seek` gave for its key.
+pub fn Mem.put(mut m: Mem, p: MemPos, hit: bool, at: u64) {
+    let x = at.to_u32()
+    if hit {
+        m.chunks[p.c][p.i] = x
+        return
+    }
+    if m.chunks.len() == 0 { m.chunks.push([]) }
+    // A key that sorts before a whole chunk joins the end of the one before it.
+    let c = if p.i == 0 && p.c > 0 { p.c - 1 } else { p.c }
+    let i = if c < p.c { m.chunks[c].len() } else { p.i }
+    m.chunks[c].insert_copy(i, x) catch { NotFound { .. } => { assert false } }
+    if m.chunks[c].len() > CHUNK {
+        // A full chunk that grew at its end is ascending input: leave it packed.
+        let keep = if i == CHUNK { CHUNK } else { CHUNK / 2 }
+        let rest = m.chunks[c].view_of()[keep..].to_vec()
+        rest.reserve(CHUNK + 1 - rest.len())
+        m.chunks[c].truncate(keep)
+        m.chunks.insert(c + 1, move rest) catch { NotFound { .. } => { assert false } }
+    }
+}
+
+/// Drops every entry strictly below `key`.
+pub fn Mem.clear_below(mut m: Mem, l: Log, wal: [u8], key: [u8]) {
+    let (from, hit) = m.seek(l, wal, key)
+    let p = if hit { m.after(from) } else { from }
+    while !m.done(p) {
+        let n = m.chunks[p.c].len()
+        let j = p.i
+        while j < n && is_below(l.key(wal, m.chunks[p.c][j].to_u64()), key) { j += 1 }
+        let gone = j - p.i
+        if gone > 0 {
+            m.chunks[p.c].copy_within(p.i, j, n - j)
+            m.chunks[p.c].truncate(n - gone)
+        }
+        if j < n { return }
+        if m.chunks[p.c].len() == 0 { let _ = m.chunks.try_remove(p.c) } else { p = MemPos { c: p.c + 1, i: 0 } }
+        if p.c < m.chunks.len() { p = MemPos { c: p.c, i: 0 } }
+    }
+}
+
+/// Index of the first cut whose key sorts after `key`.
+priv fn Mem.cut_after(m: Mem, l: Log, wal: [u8], key: [u8]) -> u64 {
+    let lo: u64 = 0
+    let hi = m.cuts.len()
+    while lo < hi {
+        let mid = lo + hi >> 1
+        if std.bytes.cmp(l.key(wal, m.cuts[mid].to_u64()), key) is .Greater { hi = mid } else { lo = mid + 1 }
+    }
+    lo
+}
+
+/// The cut that hides the main file's row at `key`, as an index, or NONE.
+pub fn Mem.cut_over(m: Mem, l: Log, wal: [u8], key: [u8]) -> u64 {
+    if m.cuts.len() == 0 { return NONE }
+    let i = m.cut_after(l, wal, key)
+    if i > 0 && is_below(key, l.key(wal, m.cuts[i - 1].to_u64())) { i - 1 } else { NONE }
+}
+
+/// The cut made at exactly `key`, as an index, or NONE.
+pub fn Mem.cut_at(m: Mem, l: Log, wal: [u8], key: [u8]) -> u64 {
+    if m.cuts.len() == 0 { return NONE }
+    let i = m.cut_after(l, wal, key)
+    if i > 0 && std.bytes.eq(l.key(wal, m.cuts[i - 1].to_u64()), key) { i - 1 } else { NONE }
+}
+
+/// Whether any cut hides rows between `from` and `to` (`.None` for no upper end).
+pub fn Mem.cuts_touch(m: Mem, l: Log, wal: [u8], from: [u8], to: Option<view [u8]>) -> bool {
+    if m.cuts.len() == 0 { return false }
+    if m.cut_over(l, wal, from) != NONE || m.cut_at(l, wal, from) != NONE { return true }
+    let i = m.cut_after(l, wal, from)
+    if i >= m.cuts.len() { return false }
+    if to is .Some(end) { std.bytes.cmp(l.key(wal, m.cuts[i].to_u64()), end) is .Less } else { true }
+}
+
+/// Hides the main file's rows below `key`, the key of op `at`.
+pub fn Mem.cut(mut m: Mem, l: Log, wal: [u8], key: [u8], at: u64) {
+    if m.cut_over(l, wal, key) != NONE || m.cut_at(l, wal, key) != NONE { return }
+    let i = m.cut_after(l, wal, key)
+    let j = i
+    while j < m.cuts.len() && is_below(l.key(wal, m.cuts[j].to_u64()), key) { j += 1 }
+    let n = m.cuts.len()
+    m.cuts.copy_within(i, j, n - j)
+    m.cuts.truncate(n - (j - i))
+    m.cuts.insert_copy(i, at.to_u32()) catch { NotFound { .. } => { assert false } }
+}

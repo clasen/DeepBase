@@ -46,6 +46,7 @@ const PACKAGES = [
   { name: 'deepbase-sqlite', path: 'packages/driver-sqlite' },
   { name: 'deepbase-drizzle', path: 'packages/driver-drizzle' },
   { name: 'deepbase-indexeddb', path: 'packages/driver-indexeddb' },
+  { name: 'deepblood', path: 'packages/deepblood', build: ['build', 'build:linux'] },
 ];
 
 function getPackageJson(pkgPath) {
@@ -124,6 +125,19 @@ function updateAllVersions(newVersion) {
     JSON.stringify(rootPackageJson, null, 2) + '\n'
   );
   log(`  ✓ monorepo root: ${newVersion}`, 'green');
+}
+
+// Build output is not in git, so a release always compiles it again
+function buildPackages() {
+  log('\n🔨 Building packages...', 'cyan');
+
+  for (const pkg of PACKAGES) {
+    for (const script of pkg.build ?? []) {
+      log(`\n  Running ${script} of ${pkg.name}...`, 'yellow');
+      exec(`pnpm run ${script}`, path.join(ROOT, pkg.path));
+      log(`  ✓ ${pkg.name} ${script} finished`, 'green');
+    }
+  }
 }
 
 function runTests() {
@@ -299,6 +313,9 @@ async function main() {
     }
   }
   
+  // Before anything changes, so that a failed build leaves the repository as it was
+  buildPackages();
+
   try {
     // 1. Update versions
     updateAllVersions(newVersion);
@@ -369,11 +386,12 @@ Examples:
   pnpm run publish                    # Interactive mode
 
 The script:
-  1. Updates versions in all package.json files
-  2. Updates dependencies between packages
-  3. Runs tests (optional)
-  4. Creates commit, tag and pushes to git
-  5. Publishes packages to npm in correct order
+  1. Builds the native binaries of deepblood (needs Blood, Clang and Docker running)
+  2. Updates versions in all package.json files
+  3. Updates dependencies between packages
+  4. Runs tests (optional)
+  5. Creates commit, tag and pushes to git
+  6. Publishes packages to npm in correct order
 `);
   process.exit(0);
 }

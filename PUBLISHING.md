@@ -10,6 +10,7 @@ Antes de publicar, asegúrate de:
 2. ✅ Tener permisos de publicación para los packages `deepbase*`
 3. ✅ Estar en la rama `main` y con el código actualizado
 4. ✅ Todos los tests deben pasar: `npm test`
+5. ✅ Tener Docker abierto y Blood 0.0.26 instalado, en macOS arm64: el script compila los binarios de `deepblood`
 
 ## Script de Publicación
 
@@ -119,6 +120,7 @@ El script publica los packages en este orden:
 3. `deepbase-mongodb` - Depende de deepbase
 4. `deepbase-redis` - Depende de deepbase
 5. `deepbase-sqlite` - Depende de deepbase
+6. `deepblood` - Depende de deepbase
 
 Este orden asegura que las dependencias estén disponibles antes de publicar los packages que las usan.
 

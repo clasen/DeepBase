@@ -1,0 +1,379 @@
+namespace deepblood
+
+// C interface. A call that traps returns 0, so success is always positive and failure negative.
+const OK: i64 = 1
+const E_HANDLE: i64 = -1
+const E_IO: i64 = -2
+const E_CORRUPT: i64 = -3
+const E_JSON: i64 = -4
+const E_DEPTH: i64 = -5
+const E_QUERY: i64 = -6
+/// The key belongs to a value stored at one of its ancestors.
+const ANCESTOR: i64 = 2
+
+struct Handle {
+    db: Db
+    key: std.bytes.Bytes
+    /// Last result, kept while it does not fit the caller's buffer.
+    res: std.bytes.Bytes
+    error: str
+}
+
+linear struct Files {
+    main: std.os.Fd
+    log: std.os.Fd
+    main_path: str
+    log_path: str
+}
+
+@export("dbl_new")
+pub fn c_new() -> u64 {
+    let h = Handle { db: Db.new(), key: std.bytes.Bytes.new(), res: std.bytes.Bytes.new(), error: "" }
+    match move std.hot.try_box_new<Handle>(move h) { .Ok(x) => x, .Err(_) => 0 }
+}
+
+@export("dbl_open_files")
+pub fn c_open_files(h: u64, main: [u8], log: [u8]) -> u64 {
+    provide { std.sys.SystemFs } {
+        let opened = try { open_files(std.bytes.to_str(main)?, std.bytes.to_str(log)?)? } catch {
+            std.sys.IoError { path, kind } => {
+                note_error(h, std.sys.IoError { path: path.clone(), kind })
+                0
+            }
+            Malformed { .. } => 0
+        }
+        opened
+    }
+}
+
+fn open_files(main_path: str, log_path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let main = std.sys.Fs.open(main_path, .ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move main)
+    let log = std.sys.Fs.open(log_path, .ReadWriteCreate)?
+    match move std.hot.try_box_new<Files>(Files { main: move main, log: move log, main_path: main_path.clone(), log_path: log_path.clone() }) {
+        .Ok(x) => x
+        .Err(files) => {
+            close_files(move files)
+            0
+        }
+    }
+}
+
+fn close_files(move files: Files) needs { std.sys.Fs } {
+    let Files { main, log, .. } = move files
+    std.sys.Fs.close_quiet(move main)
+    std.sys.Fs.close_quiet(move log)
+}
+
+@export("dbl_close_files")
+pub fn c_close_files(files: u64) -> i64 {
+    provide { std.sys.SystemFs } {
+        match move std.hot.try_box_into_inner<Files>(files) {
+            .Some(x) => {
+                close_files(move x)
+                OK
+            }
+            .None => E_HANDLE
+        }
+    }
+}
+
+@export("dbl_free")
+pub fn c_free(h: u64) -> i64 {
+    if std.hot.try_box_drop<Handle>(h) { OK } else { E_HANDLE }
+}
+
+fn note_error(h: u64, e: std.sys.IoError) {
+    let _ = std.hot.try_with_box_mut<Handle, bool>(h) { mut x =>
+        x.error = "$e"
+        true
+    }
+}
+
+/// Copies the last I/O error message.
+@export("dbl_error")
+pub fn c_error(h: u64, mut out: [u8]) -> i64 {
+    let _ = std.hot.try_with_box_mut<Handle, bool>(h) { mut x =>
+        x.res.clear()
+        x.res.push_str(x.error)
+        true
+    }
+    c_fetch(h, mut out)
+}
+
+/// Copies the last result when it fits `out`, and returns its length plus one either way.
+@export("dbl_fetch")
+pub fn c_fetch(h: u64, mut out: [u8]) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        let n = x.res.len()
+        if n <= out.len() {
+            let from = x.res.view_of()
+            for i in 0..n { out[i] = from[i] }
+            if x.res.cap() > KEEP_BUFFER { x.res = std.bytes.Bytes.new() }
+        }
+        n.to_i64() + 1
+    } ?? E_HANDLE
+}
+
+/// Loads the newest tree in `f`, or the one of generation `gen - 1` when `gen` is not 0. Returns its
+/// generation plus one. `wal` decides whether a file without a header is a new database.
+@export("dbl_load")
+pub fn c_load(h: u64, f: [u8], wal: [u8], gen: u64) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        let found = if gen == 0 { Base.read(f) } else if gen == 1 { Option<Base>.Some(Base.empty()) } else { Base.at(f, gen - 1) }
+        let base = if found is .Some(b) { b } else {
+            if f.len() > 0 && !log_is_for(wal, 0) { return E_CORRUPT }
+            Base.empty()
+        }
+        if !base.intact(f, base.dir) || !base.intact(f, base.shapes) { return E_CORRUPT }
+        x.db.restart(f, base)
+        base.gen.to_i64() + 1
+    } ?? E_HANDLE
+}
+
+/// Applies committed frames up to the end of `wal`. Returns the tail reached.
+@export("dbl_replay")
+pub fn c_replay(h: u64, f: [u8], wal: [u8]) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        if !log_is_for(wal, x.db.base.gen) { LOG_START.to_i64() } else { x.db.replay(f, wal).to_i64() }
+    } ?? E_HANDLE
+}
+
+/// Whether `wal` was started for the loaded tree: 1 when it was, 2 when it is stale.
+@export("dbl_log_state")
+pub fn c_log_state(h: u64, wal: [u8]) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        if log_is_for(wal, x.db.base.gen) { 1 } else { 2 }
+    } ?? E_HANDLE
+}
+
+@export("dbl_get")
+pub fn c_get(h: u64, f: [u8], wal: [u8], key: [u16], mut out: [u8]) -> i64 {
+    let r = std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        x.key.clear()
+        push_key_utf16(mut x.key, key)
+        x.res.clear()
+        x.db.get(f, wal, x.key, mut x.res)
+        OK
+    } ?? E_HANDLE
+    if r == OK { c_fetch(h, mut out) } else { r }
+}
+
+@export("dbl_boundary")
+pub fn c_boundary(h: u64, f: [u8], wal: [u8], key: [u16], newest: u32, mut out: [u8]) -> i64 {
+    let r = std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        x.key.clear()
+        push_key_utf16(mut x.key, key)
+        x.res.clear()
+        x.db.boundary(f, wal, x.key, newest != 0, mut x.res)
+        OK
+    } ?? E_HANDLE
+    if r == OK { c_fetch(h, mut out) } else { r }
+}
+
+/// Runs query steps, given as JSON, over the object at `key`.
+@export("dbl_query")
+pub fn c_query(h: u64, f: [u8], wal: [u8], key: [u16], steps: [u8], mut out: [u8]) -> i64 {
+    let r = std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        x.key.clear()
+        push_key_utf16(mut x.key, key)
+        x.res.clear()
+        try {
+            x.db.query(f, wal, x.key, steps, mut x.res)?
+            OK
+        } catch {
+            QueryError.Unsupported => E_QUERY
+            ValueError.BadJson => E_JSON
+            ValueError.TooDeep => E_DEPTH
+        }
+    } ?? E_HANDLE
+    if r == OK { c_fetch(h, mut out) } else { r }
+}
+
+/// Copies the encoded field names of shape `id`.
+@export("dbl_shape")
+pub fn c_shape(h: u64, id: u64, mut out: [u8]) -> i64 {
+    let r = std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        if id >= x.db.enc.shapes.len() { return E_CORRUPT }
+        x.res.clear()
+        x.res.push_bytes(x.db.enc.shapes.def(id))
+        OK
+    } ?? E_HANDLE
+    if r == OK { c_fetch(h, mut out) } else { r }
+}
+
+@export("dbl_set")
+pub fn c_set(h: u64, f: [u8], wal: [u8], key: [u16], json: [u8]) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        x.key.clear()
+        push_key_utf16(mut x.key, key)
+        try { if x.db.set(f, wal, x.key, json)? is .Done { OK } else { ANCESTOR } } catch {
+            ValueError.BadJson => E_JSON
+            ValueError.TooDeep => E_DEPTH
+        }
+    } ?? E_HANDLE
+}
+
+@export("dbl_del")
+pub fn c_del(h: u64, f: [u8], wal: [u8], key: [u16]) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        x.key.clear()
+        push_key_utf16(mut x.key, key)
+        if x.db.del(f, wal, x.key) is .Done { OK } else { ANCESTOR }
+    } ?? E_HANDLE
+}
+
+@export("dbl_split")
+pub fn c_split(h: u64, f: [u8], wal: [u8], key: [u16]) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        x.key.clear()
+        push_key_utf16(mut x.key, key)
+        x.db.split(f, wal, x.key)
+        OK
+    } ?? E_HANDLE
+}
+
+@export("dbl_clear")
+pub fn c_clear(h: u64, f: [u8], wal: [u8]) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        x.db.clear_op(f, wal, [])
+        OK
+    } ?? E_HANDLE
+}
+
+/// Bytes the open transaction will add to the log, plus one.
+@export("dbl_pending")
+pub fn c_pending(h: u64) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        if x.db.has_changes() { x.db.log.pending.len().to_i64() + 1 } else { 1 }
+    } ?? E_HANDLE
+}
+
+@export("dbl_rollback")
+pub fn c_rollback(h: u64, f: [u8], wal: [u8]) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        x.db.rollback(f, wal)
+        OK
+    } ?? E_HANDLE
+}
+
+fn durability_of(n: u32) -> Durability { if n == 0 { .Fast } else if n == 1 { .Balanced } else { .Safe } }
+
+/// A call that needs both the handle and its files.
+@derive(Copy)
+enum Job {
+    Commit
+    VoidTail
+    Checkpoint(u32)
+    ResetLog { file_len: u64, reclaim: u64 }
+}
+
+/// Takes the handle and the files out for the call, because a borrowed box cannot reach the
+/// filesystem.
+fn run(h: u64, files: u64, f: [u8], wal: [u8], job: Job, sync: u32) -> i64 needs { std.sys.Fs } {
+    let .Some(fs) = std.hot.try_box_take<Files>(files) else { return E_HANDLE }
+    let r = match move std.hot.try_box_take<Handle>(h) {
+        .None => E_HANDLE
+        .Some(x) => {
+            let hd = move x
+            let done = try { perform(mut hd, fs, f, wal, job, durability_of(sync))? } catch { std.sys.IoError { path, kind } => {
+                hd.error = "$path: $kind"
+                E_IO
+            } }
+            let _ = std.hot.try_box_put<Handle>(h, move hd)
+            done
+        }
+    }
+    match move std.hot.try_box_put<Files>(files, move fs) {
+        .Some(lost) => {
+            close_files(move lost)
+            E_HANDLE
+        }
+        .None => r
+    }
+}
+
+fn perform(mut x: Handle, fs: Files, f: [u8], wal: [u8], job: Job, sync: Durability) -> i64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    match job {
+        .Commit => {
+            x.db.seal()
+            let _ = std.sys.Fs.write_at(fs.log, x.db.log.tail, x.db.log.pending)?
+            if sync is .Safe { std.sys.Fs.sync(fs.log, .Stable)? }
+            x.db.committed()
+            x.db.log.tail.to_i64()
+        }
+        .VoidTail => {
+            let zero: [u8; 8] = [0; 8]
+            let _ = std.sys.Fs.write_at(fs.log, x.db.log.tail, zero)?
+            OK
+        }
+        .Checkpoint(mode) => {
+            let live = x.db.base.live
+            let how: Rewrite = if mode == 0 { .Touched } else if mode == 1 { .Past(live + live / 20) } else { .All }
+            if !x.db.checkpoint(f, wal, fs.main, fs.main_path, how, sync)? { return E_CORRUPT }
+            x.db.base.gen.to_i64() + 1
+        }
+        .ResetLog { file_len, reclaim } => {
+            let head = std.bytes.Bytes.new()
+            push_log_header(mut head, x.db.base.gen)
+            // The first frame slot is voided too, so a stale frame cannot follow the new header.
+            head.resize(LOG_START + FRAME_HEADER, 0)
+            let _ = std.sys.Fs.write_at(fs.log, 0, head)?
+            let end = x.db.base.end
+            if x.db.base.gen > 0 && file_len > end && file_len - end >= reclaim {
+                if !(sync is .Fast) { std.sys.Fs.sync(fs.main, .Stable)? }
+                std.sys.Fs.truncate(fs.main, end)?
+            }
+            OK
+        }
+    }
+}
+
+/// Appends the open transaction to the log. Returns the new committed tail.
+@export("dbl_commit")
+pub fn c_commit(h: u64, files: u64, sync: u32) -> i64 {
+    provide { std.sys.SystemFs } { run(h, files, [], [], .Commit, sync) }
+}
+
+/// Voids whatever a failed commit left past the tail.
+@export("dbl_void_tail")
+pub fn c_void_tail(h: u64, files: u64) -> i64 {
+    provide { std.sys.SystemFs } { run(h, files, [], [], .VoidTail, 0) }
+}
+
+/// Folds the log into the main file. `mode` is 0 for touched leaves only, 1 to also move leaves out
+/// of the file's end, 2 to pack every row again. Returns the new generation plus one.
+@export("dbl_checkpoint")
+pub fn c_checkpoint(h: u64, files: u64, f: [u8], wal: [u8], mode: u32, sync: u32) -> i64 {
+    provide { std.sys.SystemFs } { run(h, files, f, wal, .Checkpoint(mode), sync) }
+}
+
+/// Starts an empty log for the loaded tree, and cuts the main file to its end when that gives back
+/// at least `reclaim` bytes. Only valid once no reader uses the previous tree.
+@export("dbl_reset_log")
+pub fn c_reset_log(h: u64, files: u64, file_len: u64, reclaim: u64, sync: u32) -> i64 {
+    provide { std.sys.SystemFs } { run(h, files, [], [], .ResetLog { file_len, reclaim }, sync) }
+}
+
+/// Verifies the loaded tree and copies "ok" or what is wrong with it.
+@export("dbl_check")
+pub fn c_check(h: u64, f: [u8], mut out: [u8]) -> i64 {
+    let r = std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        x.res.clear()
+        x.db.base.check(f, mut x.res)
+        OK
+    } ?? E_HANDLE
+    if r == OK { c_fetch(h, mut out) } else { r }
+}
+
+/// Copies `[generation, live bytes, end, committed tail]`.
+@export("dbl_stats")
+pub fn c_stats(h: u64, mut out: [u64]) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        out[0] = x.db.base.gen
+        out[1] = x.db.base.live
+        out[2] = x.db.base.end
+        out[3] = x.db.log.tail
+        OK
+    } ?? E_HANDLE
+}

@@ -1,0 +1,303 @@
+namespace deepblood
+
+/// Leaves are cut near this many bytes.
+const LEAF_TARGET: u64 = 8192
+const WRITE_BUFFER: u64 = 1048576
+
+/// How hard a checkpoint pushes its writes to disk before it relies on them.
+@derive(Copy, Eq)
+pub enum Durability { Fast, Balanced, Safe }
+
+/// What a checkpoint does with leaves the log did not touch.
+@derive(Copy, Eq)
+pub enum Rewrite {
+    /// Leave them where they are.
+    Touched
+    /// Move those past this offset into free space below it.
+    Past(u64)
+    /// Pack every row again.
+    All
+}
+
+@derive(Copy)
+priv struct Gap {
+    at: u64
+    len: u64
+}
+
+/// Writes the pieces of a new tree into space the current one does not use.
+priv struct Builder {
+    fd: view std.os.Fd
+    path: str
+    gaps: Vec<Gap>
+    /// Binary tree over the gap lengths, each node holding the longest below it. Node 1 is the root
+    /// and gap `i` is leaf `gap_leaves + i`.
+    longest: Vec<u64>
+    gap_leaves: u64
+    out: std.bytes.Bytes
+    out_at: u64
+    rows: Vec<Row>
+    weight: u64
+    dir: std.bytes.Bytes
+    dir_ends: Vec<u32>
+    /// Last key of the previous leaf, unless the old leaf at `kept_at` holds it. Untouched leaves are
+    /// not read until then, which keeps most of the file out of memory.
+    last: std.bytes.Bytes
+    kept_at: u64
+    first: std.bytes.Bytes
+    leaf: std.bytes.Bytes
+    live: u64
+    end: u64
+}
+
+priv fn round_up(n: u64) -> u64 { (n + ALIGN - 1) / ALIGN * ALIGN }
+
+/// Space taken by the pieces of `b`, in file order.
+priv fn used_space(b: Base, f: [u8]) -> Vec<Gap> {
+    let used: Vec<Gap> = []
+    for i in 0..b.leaves(f) {
+        let x = b.leaf_extent(f, i)
+        used.push(Gap { at: x.at, len: round_up(x.len) })
+    }
+    if b.dir.len > 0 { used.push(Gap { at: b.dir.at, len: round_up(b.dir.len) }) }
+    if b.shapes.len > 0 { used.push(Gap { at: b.shapes.at, len: round_up(b.shapes.len) }) }
+    used.sort_unstable_by { x, y => x.at.cmp(y.at) }
+    used
+}
+
+/// Whether two pieces of the tree claim the same bytes.
+pub fn Base.overlaps(b: Base, f: [u8]) -> bool {
+    let at: u64 = 0
+    for u in used_space(b, f) {
+        if u.at < at { return true }
+        at = u.at + u.len
+    }
+    false
+}
+
+/// Free space between the pieces of `b`, in file order; the last gap has no end.
+priv fn free_gaps(b: Base, f: [u8]) -> Vec<Gap> {
+    let used = used_space(b, f)
+    let gaps: Vec<Gap> = []
+    let at = FILE_START
+    for u in used {
+        if u.at > at { gaps.push(Gap { at, len: u.at - at }) }
+        at = u.at + u.len
+    }
+    gaps.push(Gap { at, len: NONE - at })
+    gaps
+}
+
+/// Index of the first gap that `need` bytes fit in. The last gap takes anything.
+priv fn Builder.first_fit(w: Builder, need: u64) -> u64 {
+    let i: u64 = 1
+    while i < w.gap_leaves { i = if w.longest[i * 2] >= need { i * 2 } else { i * 2 + 1 } }
+    i - w.gap_leaves
+}
+
+priv fn Builder.alloc(mut w: Builder, len: u64) -> u64 {
+    let need = round_up(len)
+    let g = w.first_fit(need)
+    let at = w.gaps[g].at
+    w.gaps[g].at = at + need
+    w.gaps[g].len -= need
+    let i = w.gap_leaves + g
+    w.longest[i] = w.gaps[g].len
+    while i > 1 {
+        i /= 2
+        w.longest[i] = std.num.max(w.longest[i * 2], w.longest[i * 2 + 1])
+    }
+    w.live += need
+    w.end = std.num.max(w.end, at + need)
+    at
+}
+
+/// Whether a piece of `len` bytes would move towards the start of the file from `at`.
+priv fn Builder.can_lower(w: Builder, at: u64, len: u64) -> bool { w.gaps[w.first_fit(round_up(len))].at < at }
+
+priv fn Builder.flush(mut w: Builder) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if w.out.len() > 0 { let _ = std.sys.Fs.write_at(w.fd, w.out_at, w.out)? }
+    w.out.clear()
+}
+
+/// Writes one piece and returns where it went.
+priv fn Builder.write(mut w: Builder, piece: [u8]) -> Extent needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = w.alloc(piece.len())
+    if at != w.out_at + w.out.len() || w.out.len() >= WRITE_BUFFER {
+        w.flush()?
+        w.out_at = at
+    }
+    w.out.push_bytes(piece)
+    w.out.resize(round_up(w.out.len()), 0)
+    Extent { at, len: piece.len(), crc: std.hash.crc32c(piece) }
+}
+
+/// Lists a leaf under a separator: enough of its first key to sort after the previous leaf.
+priv fn Builder.list(mut w: Builder, x: Extent, sep: [u8]) {
+    push_dir_item(mut w.dir, x, sep)
+    w.dir_ends.push(w.dir.len().to_u32())
+}
+
+/// Cuts the first `n` collected rows into a leaf.
+priv fn Builder.cut(mut w: Builder, f: [u8], wal: [u8], n: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let first = std.mem.take(mut w.first)
+    let last = std.mem.take(mut w.last)
+    let leaf = std.mem.take(mut w.leaf)
+    let rows = std.mem.take(mut w.rows)
+    if w.kept_at != NONE {
+        let l = Leaf.open(f, w.kept_at)
+        last.clear()
+        l.row(f, l.n - 1).push_key(f, 0, mut last)
+        w.kept_at = NONE
+    }
+    first.clear()
+    let a = rows[0]
+    a.push_key(row_bytes(f, wal, a), 0, mut first)
+    let shared = std.bytes.common_prefix_len(last, first)
+    let sep = if w.dir_ends.len() == 0 { 0 } else { std.num.min(shared + 1, first.len()) }
+    last.clear()
+    let z = rows[n - 1]
+    z.push_key(row_bytes(f, wal, z), 0, mut last)
+    leaf.clear()
+    push_leaf(rows, 0, n, first, last, f, wal, mut leaf)
+    let x = w.write(leaf)?
+    w.list(x, first.view_range(0, sep))
+    for i in 0..n { w.weight -= rows[i].weight() }
+    let rest = rows.len() - n
+    rows.copy_within(0, n, rest)
+    rows.truncate(rest)
+    w.first = first
+    w.last = last
+    w.leaf = leaf
+    w.rows = rows
+}
+
+@inline
+priv fn row_bytes(f: [u8], wal: [u8], r: Row) -> [u8] from { f, wal } { if r.src is .Log { wal } else { f } }
+
+priv fn Builder.push(mut w: Builder, f: [u8], wal: [u8], r: Row) needs { std.sys.Fs } fails { std.sys.IoError } {
+    w.rows.push(r)
+    w.weight += r.weight()
+    if w.weight >= LEAF_TARGET * 2 && w.rows.len() > 1 { w.cut(f, wal, w.count_to(LEAF_TARGET))? }
+}
+
+/// How many rows reach `target` bytes, always leaving at least one behind.
+priv fn Builder.count_to(w: Builder, target: u64) -> u64 {
+    let sum: u64 = 0
+    let n: u64 = 0
+    while n + 1 < w.rows.len() && (n == 0 || sum < target) {
+        sum += w.rows[n].weight()
+        n += 1
+    }
+    n
+}
+
+priv fn Builder.finish(mut w: Builder, f: [u8], wal: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if w.weight > LEAF_TARGET * 3 / 2 && w.rows.len() > 1 { w.cut(f, wal, w.count_to(w.weight / 2))? }
+    if w.rows.len() > 0 { w.cut(f, wal, w.rows.len())? }
+}
+
+/// Merges the committed log into a new tree and points the file at it. The log bytes stay valid
+/// until every reader of the old tree is gone; the host then calls `reset_log`. Returns false, with
+/// the old tree in place, on meeting a damaged leaf: a copy would hide the damage under a new checksum.
+pub fn Db.checkpoint(mut db: Db, f: [u8], wal: [u8], fd: std.os.Fd, path: str, how: Rewrite, sync: Durability) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let old = db.base
+    let gaps = free_gaps(old, f)
+    let gap_leaves: u64 = 1
+    while gap_leaves < gaps.len() { gap_leaves *= 2 }
+    let longest: Vec<u64> = Vec.filled(gap_leaves * 2, 0)
+    for i in 0..gaps.len() { longest[gap_leaves + i] = gaps[i].len }
+    let k = gap_leaves
+    while k > 1 {
+        k -= 1
+        longest[k] = std.num.max(longest[k * 2], longest[k * 2 + 1])
+    }
+    let w = Builder {
+        fd, path: path.clone(), gaps, longest, gap_leaves,
+        out: std.bytes.Bytes.new(), out_at: 0, rows: [], weight: 0,
+        dir: std.bytes.Bytes.new(), dir_ends: [],
+        last: std.bytes.Bytes.new(), kept_at: NONE, first: std.bytes.Bytes.new(), leaf: std.bytes.Bytes.new(),
+        live: FILE_START, end: FILE_START,
+    }
+    let n = old.leaves(f)
+    let m = db.mem.first()
+    for i in 0..n {
+        let to = if i + 1 < n { db.mem.seek(db.log, wal, old.separator(f, i + 1)).0 } else { db.mem.end() }
+        let next = if i + 1 < n { Option<view [u8]>.Some(old.separator(f, i + 1)) } else { Option<view [u8]>.None }
+        let leftover = w.weight > 0 && w.weight < LEAF_TARGET / 2
+        let touched = how is .All || leftover || !m.is(to) || db.mem.cuts_touch(db.log, wal, old.separator(f, i), next)
+        if touched {
+            if !old.intact(f, old.leaf_extent(f, i)) { return false }
+            let l = old.leaf(f, i)
+            let c = db.between(f, wal, BasePos { leaf: i, row: 0 }, BasePos { leaf: i, row: l.n }, m, to)
+            while c.next(db, f, wal) is .Some(r) { w.push(f, wal, r)? }
+        } else {
+            w.finish(f, wal)?
+            let x = old.leaf_extent(f, i)
+            if how is .Past(cutoff) && x.at >= cutoff && w.can_lower(x.at, x.len) {
+                if !old.intact(f, x) { return false }
+                x = w.write(f[x.at..x.at + x.len])?
+            } else {
+                w.live += round_up(x.len)
+                w.end = std.num.max(w.end, x.at + round_up(x.len))
+            }
+            w.list(x, old.separator(f, i))
+            w.kept_at = old.leaf_extent(f, i).at
+        }
+        m = to
+    }
+    if n == 0 {
+        let none = BasePos { leaf: 0, row: 0 }
+        let c = db.between(f, wal, none, none, m, db.mem.end())
+        while c.next(db, f, wal) is .Some(r) { w.push(f, wal, r)? }
+    }
+    w.finish(f, wal)?
+    let b = Base { gen: old.gen + 1, dir: old.dir, shapes: old.shapes, next_seq: db.next_seq, live: 0, end: 0 }
+    let s = db.enc.shapes
+    let stored = if old.shapes.len == 0 { 0 } else { std.bytes.load_u32_le(f, old.shapes.at).to_u64() }
+    let blob = std.bytes.Bytes.new()
+    if s.len() != stored || how is .All || how is .Past(cutoff) && old.shapes.at >= cutoff {
+        blob.push_u32_le(s.len().to_u32())
+        for i in 0..s.len() { blob.push_u32_le(s.ends[i].to_u32()) }
+        blob.push_bytes(s.defs)
+        b.shapes = w.write(blob)?
+    } else if old.shapes.len > 0 {
+        w.live += round_up(old.shapes.len)
+        w.end = std.num.max(w.end, old.shapes.at + round_up(old.shapes.len))
+    }
+    let leaves = w.dir_ends.len()
+    blob.clear()
+    blob.push_u32_le(leaves.to_u32())
+    let items = 4 + (leaves + 1) * 4
+    blob.push_u32_le(items.to_u32())
+    for i in 0..leaves { blob.push_u32_le(items.to_u32() + w.dir_ends[i]) }
+    blob.push_bytes(w.dir)
+    b.dir = if leaves == 0 { Extent { at: 0, len: 0, crc: 0 } } else { w.write(blob)? }
+    w.flush()?
+    b.live = w.live
+    b.end = w.end
+    if b.end > f.len() { std.sys.Fs.truncate(fd, b.end)? }
+    if !(sync is .Fast) { std.sys.Fs.sync(fd, .Ordered)? }
+    blob.clear()
+    b.push(mut blob)
+    let _ = std.sys.Fs.write_at(fd, header_slot(b.gen), blob)?
+    if !(sync is .Fast) { std.sys.Fs.sync(fd, if sync is .Safe { .Stable } else { .Ordered })? }
+    db.base = b
+    db.mem = Mem.new()
+    db.log.tail = LOG_START
+    true
+}
+
+const LOG_MAGIC: [u8; 8] = b"DBLWAL\x00\x01"
+
+/// The log header for generation `gen`. A log written for another generation is stale.
+pub fn push_log_header(mut out: std.bytes.Bytes, gen: u64) {
+    let start = out.len()
+    out.push_bytes(LOG_MAGIC)
+    out.push_u64_le(gen)
+    out.resize(start + LOG_START, 0)
+}
+
+pub fn log_is_for(wal: [u8], gen: u64) -> bool {
+    wal.len() >= LOG_START && std.bytes.starts_with(wal, LOG_MAGIC) && std.bytes.load_u64_le(wal, 8) == gen
+}
