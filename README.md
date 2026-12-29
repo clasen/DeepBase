@@ -1,27 +1,28 @@
-# 🌳 DeepBase v3.0
+# 🌳 DeepBase
 
 **The ultimate multi-driver persistence system for Node.js**
 
 DeepBase is a powerful, flexible database abstraction that lets you use multiple storage backends with a single, intuitive API. Write once, persist everywhere.
 
-## ✨ What's New in v3.0
+## ✨ Features
 
 - 🔌 **Driver-based architecture**: Plug and play different storage backends
 - 🔄 **Multi-driver support**: Use multiple backends simultaneously with priority fallback
 - 📦 **Modular packages**: Install only what you need
 - 🚀 **Built-in migration**: Easy data migration between drivers
 - 🛡️ **Automatic fallback**: System continues working even if primary driver fails
-- 🌍 **Node.js and Bun**: The core, JSON and SQLite packages pass their test suites on both runtimes
+- 🌍 **Node.js and Bun**: The core, JSON, SQLite and deepblood packages pass their test suites on both runtimes
 - 🔒 **Concurrency-safe**: Race condition protection for all concurrent operations
 - ⏱️ **Timeout support**: Configurable timeouts to prevent hanging operations
 
 ## 📦 Packages
 
-DeepBase v3.0 is split into modular packages:
+DeepBase is split into modular packages:
 
 - **`deepbase`** - Core library with encryption, links, and search plugins (includes `deepbase-json` as dependency)
 - **`deepbase-json`** - JSON filesystem driver (no external DB dependencies!)
 - **`deepbase-sqlite`** - SQLite driver on the runtime's built-in `node:sqlite` (Node.js 22.16+ or Bun, nothing to compile)
+- **`deepblood`** - Embedded single-file database with its own native engine, usable alone or as a driver (macOS arm64 and glibc Linux, experimental)
 - **`deepbase-mongodb`** - MongoDB driver
 - **`deepbase-redis`** - Redis driver (vanilla, works with any Redis)
 - **`deepbase-redis-json`** - Redis Stack driver (requires RedisJSON module)
@@ -255,7 +256,7 @@ const hasAny = await db.query('users').where('age', '>', 100).any(); // false
 
 Steps run in chain order; without `orderBy()` records are ordered by key ascending, so pagination is stable. Comparisons are strict (no type coercion) and a missing field never matches, not even `null`. A missing path gives an empty collection; a path that does not hold an object rejects with an error naming the path. Arrays are out of scope for v1, and `query()` without a path queries the root object.
 
-Drivers read the stored value and filter it in memory, so v1 makes no promise about native filtering or field indexes. One convenience: `deepbase-sqlite` answers a chain that starts with `skip()`/`take()` (including `first()` and `any()`) from its key index and rebuilds only the records it keeps. See [`deepbase` package docs](packages/core/README.md#querying-with-query) for the per-driver cost. The encryption plugin rejects `query()`.
+Most drivers read the stored value and filter it in memory, so v1 makes no promise about native filtering or field indexes. `deepblood` runs `where()`, `orderBy()`, `skip()` and `take()` inside its engine, without indexes. Another convenience: `deepbase-sqlite` answers a chain that starts with `skip()`/`take()` (including `first()` and `any()`) from its key index and rebuilds only the records it keeps. See [`deepbase` package docs](packages/core/README.md#querying-with-query) for the per-driver cost. The encryption plugin rejects `query()`.
 
 ### Optional Data Schema
 
@@ -308,9 +309,9 @@ Schema integrity is serialized within one `DeepBase` instance. Applications with
 One of the most powerful features is built-in data migration:
 
 ```javascript
-import DeepBase from '@deepbase/core';
-import JsonDriver from '@deepbase/json';
-import MongoDriver from '@deepbase/mongodb';
+import DeepBase from 'deepbase';
+import JsonDriver from 'deepbase-json';
+import MongoDriver from 'deepbase-mongodb';
 
 // Setup with both drivers
 const db = new DeepBase([
@@ -344,10 +345,10 @@ await db.syncAll();
 For maximum reliability, use multiple backends with priority:
 
 ```javascript
-import DeepBase from '@deepbase/core';
-import MongoDriver from '@deepbase/mongodb';
-import JsonDriver from '@deepbase/json';
-import RedisDriver from '@deepbase/redis';
+import DeepBase from 'deepbase';
+import MongoDriver from 'deepbase-mongodb';
+import JsonDriver from 'deepbase-json';
+import RedisDriver from 'deepbase-redis';
 
 const db = new DeepBase([
   new MongoDriver({ url: 'mongodb://localhost:27017' }),  // Primary
@@ -422,7 +423,7 @@ new DeepBase(drivers, options)
 
 ## 🔒 Concurrency Safety
 
-DeepBase v3.0+ provides **built-in race condition protection** for all drivers:
+DeepBase provides **built-in race condition protection** for all drivers:
 
 ### Protected Operations
 - ✅ `inc()` / `dec()` - Atomic increment/decrement
@@ -441,6 +442,9 @@ await Promise.all(
   Array.from({ length: 100 }, () => db.inc('counter', 1))
 );
 ```
+
+**deepblood**: Groups concurrent writes into one transaction, and several processes
+on one machine can share the file.
 
 **JSON Driver**: Uses operation queue to serialize writes
 ```javascript
@@ -500,7 +504,7 @@ See [`examples/09-timeout.js`](./examples/09-timeout.js) for examples and [`TIME
 
 ## 🎯 Available Drivers
 
-### JSON Driver (`@deepbase/json`)
+### JSON Driver (`deepbase-json`)
 
 Filesystem-based JSON storage. Perfect for:
 - Development and testing
@@ -517,7 +521,7 @@ new JsonDriver({
 })
 ```
 
-### SQLite Driver (`@deepbase/sqlite`)
+### SQLite Driver (`deepbase-sqlite`)
 
 SQLite embedded database. Perfect for:
 - Production applications
@@ -537,7 +541,43 @@ new SqliteDriver({
 Uses the SQLite built into the runtime (`node:sqlite`), so there is nothing to
 compile. Requires Node.js 22.16+ or Bun.
 
-### MongoDB Driver (`@deepbase/mongodb`)
+### deepblood (`deepblood`)
+
+Embedded single-file database with a native engine written in
+[Blood](https://github.com/anomalyco/blood). Perfect for:
+- Write-heavy applications
+- `query()` over large collections
+- Several processes sharing one local file
+
+```bash
+npm install deepbase deepblood
+```
+
+```javascript
+import DeepBase from 'deepbase';
+import { JsonDriver } from 'deepbase-json';
+import DeepBlood, { BloodDriver } from 'deepblood';
+
+// On its own
+const db = new DeepBlood({ path: '/var/lib/myapp/data', name: 'mydb' });
+
+// As a driver, alone or next to others
+const multi = new DeepBase([
+  new BloodDriver({
+    path: '/var/lib/myapp/data', // Required absolute storage directory
+    name: 'mydb',                // Database filename (mydb.dblood)
+    durability: 'balanced'       // 'fast' | 'balanced' | 'safe'
+  }),
+  new JsonDriver({ path: '/var/lib/myapp/backup' })
+]);
+```
+
+Experimental: Blood is a pre-alpha language and the engine runs inside the
+Node.js process, so keep backups. The binaries cover macOS arm64 and glibc Linux
+(x64, arm64). See the [`deepblood` README](packages/deepblood/README.md) for
+durability, maintenance and moving from `deepbase-sqlite`.
+
+### MongoDB Driver (`deepbase-mongodb`)
 
 MongoDB storage. Perfect for:
 - Production applications
@@ -558,7 +598,7 @@ Requires MongoDB:
 docker run -d -p 27017:27017 mongodb/mongodb-community-server:latest
 ```
 
-### Redis Driver (`@deepbase/redis`)
+### Redis Driver (`deepbase-redis`)
 
 Vanilla Redis storage (no modules required). Perfect for:
 - Caching
@@ -580,7 +620,7 @@ docker run -d -p 6379:6379 redis:latest
 
 **Note:** Uses JSON serialization. For atomic JSON operations, use `deepbase-redis-json` instead.
 
-### Redis-JSON Driver (`@deepbase/redis-json`)
+### Redis-JSON Driver (`deepbase-redis-json`)
 
 Redis Stack storage with RedisJSON module. Perfect for:
 - Caching with large nested objects
@@ -701,7 +741,7 @@ for key rotation, error codes, and limits.
 Extend `DeepBaseDriver` to create your own drivers:
 
 ```javascript
-import { DeepBaseDriver } from '@deepbase/core';
+import { DeepBaseDriver } from 'deepbase';
 
 class MyCustomDriver extends DeepBaseDriver {
   async connect() { /* ... */ }
@@ -768,6 +808,23 @@ faster than in 3.12 on the same hardware. The
 [`deepbase-sqlite` README](packages/driver-sqlite/README.md#performance)
 compares each operation and profile against 3.12 and explains why Bun writes
 slower on macOS.
+
+`deepblood` against `deepbase-sqlite`, both `balanced`, with 100,000 records on
+the same machine (Node.js 22, measured on 2026-12-29):
+
+| Measure | sqlite, macOS | deepblood, macOS | Gain, macOS | Gain, Linux (Docker) |
+|---|---:|---:|---:|---:|
+| Sequential write | 49k/s | 207k/s | 4.21x | 5.16x |
+| Concurrent write (1,000 at once) | 191k/s | 419k/s | 2.19x | 1.95x |
+| Sequential read, first 1,000 | 150k/s | 293k/s | 1.96x | 1.33x |
+| Sequential read, sustained | 232k/s | 950k/s | 4.10x | 3.16x |
+| query().where(id =) | 6.7/s | 301/s | 44.85x | 51.18x |
+| query().orderBy().take(10) | 4.6/s | 240/s | 52.45x | 64.51x |
+| Disk, closed | 21.2 MB | 7.71 MB | 2.75x | 2.75x |
+| Peak RSS, querying | 432.4 MB | 63.8 MB | 6.77x | 6.70x |
+
+[Benchmark Results](./BENCHMARK_RESULTS.md#deepblood-against-deepbase-sqlite) has
+every measure, including Bun and the cases where the gain is small or negative.
 
 Earlier results for the other drivers (DeepBase v3.8.4, three runs on
 2026-08-06, 1,000 sequential writes and reads per run):

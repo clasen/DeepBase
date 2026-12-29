@@ -65,6 +65,7 @@ const alice = await db.get('users', 'alice');
 The JSON driver (`deepbase-json`) is included automatically. Install additional drivers as needed:
 
 - [`deepbase-sqlite`](https://www.npmjs.com/package/deepbase-sqlite) - SQLite embedded database
+- [`deepblood`](https://www.npmjs.com/package/deepblood) - Embedded single-file database with a native engine, usable alone or as a driver (experimental)
 - [`deepbase-indexeddb`](https://www.npmjs.com/package/deepbase-indexeddb) - IndexedDB for browser environments
 - [`deepbase-drizzle`](https://www.npmjs.com/package/deepbase-drizzle) - [Drizzle ORM](https://orm.drizzle.team/) — SQLite, PostgreSQL, MySQL, and other dialects via your Drizzle `db` (default table schema is inferred)
 - [`deepbase-mongodb`](https://www.npmjs.com/package/deepbase-mongodb) - MongoDB storage
@@ -277,12 +278,13 @@ Terminal methods: `toArray()`, `first()` (returns `null` when nothing matches), 
 
 ### Execution cost
 
-The driver reads the value from its own storage and `evaluateQuery()` filters it in memory. Filters are never pushed into the storage engine, so v1 makes no promise about native filtering or field indexes:
+Except in `deepblood`, the driver reads the value from its own storage and `evaluateQuery()` filters it in memory. v1 makes no promise about native filtering or field indexes:
 
 | Driver | What `query()` reads before evaluating |
 | --- | --- |
 | `deepbase-json` | the object at the path from the JSON file (refreshed from disk first in `multiProcess` mode) |
 | `deepbase-sqlite` | the `key`/`value`/`seq` rows that build the object at the path; a chain that starts with `skip()`/`take()` is answered from the key index, so only the kept records are rebuilt |
+| `deepblood` | only the fields that `where()` and `orderBy()` compare, inside the engine, and then the records that remain; steps from the first `select()` on, and comparisons only JavaScript can resolve, run in memory |
 | `deepbase-drizzle` | the `key`/`value`/`seq` rows that build the object at the path |
 | `deepbase-mongodb` | the document stored under the first path segment, navigating the remaining segments |
 | `deepbase-redis` | the Redis key that holds the path root (`SCAN` + `GET` per key when querying the root) |
@@ -427,7 +429,7 @@ In multi-driver mode, `add` generates a single ID shared across all drivers, so 
 Extend the `DeepBaseDriver` class:
 
 ```javascript
-import { DeepBaseDriver } from '@deepbase/core';
+import { DeepBaseDriver } from 'deepbase';
 
 class MyDriver extends DeepBaseDriver {
   async connect() { /* ... */ }

@@ -1,6 +1,6 @@
-# DeepBase v3.8.4 Benchmark Results
+# DeepBase Benchmark Results
 
-Measured on 2026-08-05 and 2026-08-06. This report separates results verified in the current checkout from older comparison values that could not be refreshed without external services.
+Measured with DeepBase 3.8.4 on 2026-08-05 and 2026-08-06, except for the `deepblood` section, which has its own date and environment. This report separates results verified in the current checkout from older comparison values that could not be refreshed without external services.
 
 ## Executive Summary
 
@@ -22,6 +22,59 @@ Measured on 2026-08-05 and 2026-08-06. This report separates results verified in
 | SQLite profile | `balanced` (WAL, `synchronous=NORMAL`) |
 
 Results are local measurements and will vary with hardware, filesystem, database size, warm-up state, and background load.
+
+## deepblood against deepbase-sqlite
+
+Measured on 2026-12-29 with DeepBase 4.1.6 on an Apple M4 Max. Both drivers use
+the `balanced` guarantee over a collection of 100,000 records of eight fields.
+Every sample runs in its own process, and the order of the drivers alternates.
+Medians of 15 runs on Node.js 22.23 and 9 on the other two. Linux is arm64 with
+Node.js 22.24 in Docker, on a volume of its own. "Gain" is how many times faster
+or smaller deepblood is; below 1.0x, `deepbase-sqlite` wins.
+
+| Measure | sqlite, macOS | deepblood, macOS | Gain | sqlite, Linux | deepblood, Linux | Gain | sqlite, Bun 1.5 macOS | deepblood, Bun 1.5 macOS | Gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Sequential write | 49k/s | 207k/s | 4.21x | 44k/s | 228k/s | 5.16x | 28k/s | 300k/s | 10.63x |
+| upd() | 37k/s | 112k/s | 3.02x | 34k/s | 111k/s | 3.25x | 29k/s | 173k/s | 6.04x |
+| inc() | 49k/s | 211k/s | 4.33x | 44k/s | 220k/s | 4.98x | 37k/s | 304k/s | 8.12x |
+| del() | 23k/s | 197k/s | 8.62x | 17k/s | 222k/s | 12.71x | 15k/s | 208k/s | 13.55x |
+| Concurrent write (1,000 at once) | 191k/s | 419k/s | 2.19x | 193k/s | 378k/s | 1.95x | 227k/s | 944k/s | 4.16x |
+| Concurrent inc() (1,000 at once) | 221k/s | 550k/s | 2.49x | 215k/s | 416k/s | 1.94x | 141k/s | 713k/s | 5.06x |
+| Mixed, 75% reads | 163k/s | 496k/s | 3.05x | 185k/s | 417k/s | 2.26x | 148k/s | 643k/s | 4.34x |
+| Sequential read, first 1,000 | 150k/s | 293k/s | 1.96x | 159k/s | 212k/s | 1.33x | 157k/s | 387k/s | 2.46x |
+| Sequential read, sustained | 232k/s | 950k/s | 4.10x | 267k/s | 842k/s | 3.16x | 221k/s | 1069k/s | 4.83x |
+| Read of one field | 148k/s | 367k/s | 2.48x | 162k/s | 291k/s | 1.79x | 154k/s | 532k/s | 3.46x |
+| Concurrent read | 192k/s | 526k/s | 2.74x | 191k/s | 374k/s | 1.95x | 200k/s | 878k/s | 4.40x |
+| query().where(id =) | 6.7/s | 301/s | 44.85x | 5.8/s | 299/s | 51.18x | 13.5/s | 298/s | 22.13x |
+| query().where(range).where(=) | 6.7/s | 226/s | 33.89x | 5.9/s | 216/s | 36.82x | 13.4/s | 234/s | 17.46x |
+| query().orderBy().take(10) | 4.6/s | 240/s | 52.45x | 3.9/s | 249/s | 64.51x | 9.4/s | 239/s | 25.40x |
+| query().skip().take(10) | 1952/s | 76k/s | 38.89x | 1741/s | 73k/s | 41.76x | 2345/s | 75k/s | 31.84x |
+| get() of every record | 8.1/s | 17.6/s | 2.17x | 7.2/s | 15.9/s | 2.22x | 14.9/s | 33.6/s | 2.26x |
+| Disk, closed | 21.2 MB | 7.71 MB | 2.75x | 21.2 MB | 7.71 MB | 2.75x | 21.2 MB | 7.71 MB | 2.75x |
+| Disk, open after writes | 25.3 MB | 11.5 MB | 2.20x | 25.3 MB | 11.5 MB | 2.20x | 21.9 MB | 11.5 MB | 1.91x |
+| Peak RSS, writing | 115.2 MB | 104.2 MB | 1.11x | 124.0 MB | 109.1 MB | 1.14x | 55.0 MB | 52.0 MB | 1.06x |
+| Peak RSS, reading | 69.4 MB | 62.5 MB | 1.11x | 79.8 MB | 66.6 MB | 1.20x | 22.7 MB | 22.2 MB | 1.02x |
+| Peak RSS, querying | 432.4 MB | 63.8 MB | 6.77x | 454.7 MB | 67.9 MB | 6.70x | 313.8 MB | 27.1 MB | 11.59x |
+| Private memory, writing | 70.1 MB | 61.9 MB | 1.13x | 86.7 MB | 71.9 MB | 1.21x | 46.9 MB | 50.9 MB | 0.92x |
+| Private memory, reading | 21.2 MB | 20.5 MB | 1.03x | 42.4 MB | 29.4 MB | 1.44x | 22.8 MB | 22.4 MB | 1.02x |
+| Private memory, querying | 357.1 MB | 21.3 MB | 16.80x | 390.6 MB | 31.0 MB | 12.61x | 270.3 MB | 27.1 MB | 9.97x |
+
+Reading the results:
+
+- Queries gain the most because deepblood filters and sorts inside its engine,
+  while `deepbase-sqlite` builds every record of the collection first. Neither
+  has field indexes.
+- "First 1,000" includes the start of the process, about 5 ms in which the runtime
+  still interprets both drivers. "Sustained" is the speed after 50,000 more reads,
+  which is what a server sees. On Linux they gain 1.33x and 3.16x.
+- `get()` of every record is one call per process. With only 1,000 records on
+  Linux that call is slower than in `deepbase-sqlite` (441/s against 739/s),
+  whose code the queries before it already compiled. Repeated, it takes about
+  0.3 ms against 1.1 ms.
+- On macOS private memory is about the same in processes that only read, and on
+  Bun deepblood uses more while writing.
+- x64 has not been measured. The [`deepblood` README](packages/deepblood/README.md#performance)
+  has the results with 1,000,000 records.
 
 ## Local Standard Benchmark: Three-Run Median
 
@@ -174,6 +227,9 @@ npm run bench:drizzle
 
 # Native SQLite benchmark
 npm run bench:sqlite
+
+# deepblood against native SQLite
+npm run bench:blood
 
 # SQLite migration-like workloads
 npm run bench:sqlite-migration-like

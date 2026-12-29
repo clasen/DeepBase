@@ -1,6 +1,6 @@
 # Testing Guide
 
-DeepBase v3.0 includes comprehensive unit tests for the core library and drivers.
+DeepBase includes comprehensive unit tests for the core library and drivers.
 
 ## Running Tests
 
@@ -156,6 +156,20 @@ bounded lock retries, and real same-host concurrency using child processes.
 ```bash
 npm test -w deepbase-sqlite
 ```
+
+### deepblood
+
+Tests the client and the driver with every durability level, queries, damaged
+files and insertion order, compares random operations against `deepbase-sqlite`,
+and kills processes while they write. The engine has its own tests.
+
+```bash
+npm test -w deepblood
+npm run test:engine -w deepblood
+```
+
+The first needs the compiled binary, and the second needs Blood 0.0.26. See
+[building from source](packages/deepblood/README.md#building-from-source).
 
 ### deepbase-mongodb (28 tests)
 

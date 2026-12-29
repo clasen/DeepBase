@@ -140,9 +140,9 @@ await db.connect();
 Migrate existing JSON data to MongoDB:
 
 ```javascript
-import DeepBase from '@deepbase/core';
+import DeepBase from 'deepbase';
 import { JsonDriver } from 'deepbase-json';
-import MongoDriver from '@deepbase/mongodb';
+import MongoDriver from 'deepbase-mongodb';
 
 const db = new DeepBase([
   new JsonDriver({ path: '/var/lib/myapp/data' }),

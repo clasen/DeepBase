@@ -9,14 +9,14 @@ metadata:
 
 ## Overview
 
-DeepBase is a multi-driver persistence system for Node.js that provides a unified API across storage backends (JSON, SQLite, MongoDB, Redis, IndexedDB). It allows switching or combining backends without changing application code.
+DeepBase is a multi-driver persistence system for Node.js that provides a unified API across storage backends (JSON, SQLite, deepblood, MongoDB, Redis, IndexedDB). It allows switching or combining backends without changing application code.
 
 **Use this skill when:**
 - Adding or integrating persistence into a Node.js project
 - Setting up multi-backend storage with automatic failover
 - Migrating data between storage drivers
 - Working with nested object paths for data access
-- Integrating any DeepBase driver package (`deepbase`, `deepbase-sqlite`, `deepbase-mongodb`, etc.)
+- Integrating any DeepBase driver package (`deepbase`, `deepbase-sqlite`, `deepblood`, `deepbase-mongodb`, etc.)
 
 **Do NOT use this skill when:**
 - The project needs a full ORM or relational query builder (use Prisma, Drizzle, etc.)
@@ -32,7 +32,8 @@ DeepBase is a multi-driver persistence system for Node.js that provides a unifie
 npm install deepbase
 
 # Optional drivers — install only what you need
-npm install deepbase-sqlite       # SQLite (better-sqlite3)
+npm install deepbase-sqlite       # SQLite built into the runtime (Node.js 22.16+ or Bun)
+npm install deepblood             # Embedded native engine (macOS arm64, glibc Linux; experimental)
 npm install deepbase-mongodb      # MongoDB
 npm install deepbase-redis        # Redis (vanilla)
 npm install deepbase-redis-json   # Redis Stack (RedisJSON)
@@ -86,6 +87,7 @@ const { DeepBase } = require('deepbase');
 import { JsonDriver } from 'deepbase-json';
 import { MongoDriver } from 'deepbase-mongodb';
 import { SqliteDriver } from 'deepbase-sqlite'; // pragma + busyTimeoutMs/busyRetry; same-host multi-process safe
+import DeepBlood, { BloodDriver } from 'deepblood'; // DeepBlood = DeepBase + BloodDriver in one
 import { RedisDriver } from 'deepbase-redis';
 import { RedisDriver as RedisJsonDriver } from 'deepbase-redis-json';
 import { IndexedDBDriver } from 'deepbase-indexeddb';
@@ -176,6 +178,7 @@ new DeepBase(drivers, {
 |--------|-------------|
 | `JsonDriver` | `path` (directory), `name` (filename), `stringify` / `parse` (custom serialization) |
 | `SqliteDriver` | `path` (directory), `name` (database filename), `pragma` (`'none'` \| `'safe'` \| `'balanced'` \| `'fast'`, default `'balanced'`), `busyTimeoutMs` (native lock wait ms, default `5000`), `busyRetry` (`{ maxAttempts, baseDelayMs, maxDelayMs }`) |
+| `BloodDriver` / `DeepBlood` | `path` (absolute directory), `name` (database filename), `durability` (`'fast'` \| `'balanced'` \| `'safe'`, default `'balanced'`), `busyTimeoutMs`, `busyRetry`. `DeepBlood` takes the DeepBase options as a second argument |
 | `MongoDriver` | `url`, `database`, `collection` |
 | `RedisDriver` | `url`, `prefix` |
 | `RedisJsonDriver` | `url`, `prefix` (requires Redis Stack with RedisJSON module) |
@@ -198,9 +201,10 @@ Follow these rules when generating DeepBase code:
 11. **SQLite same-host writers are safe by default.** Multiple processes may open the same `.db` file; writers wait/retry via `BEGIN IMMEDIATE` + `busyTimeoutMs` / `busyRetry`. Keep one writer process per host when contention is sustained.
 12. **Never put SQLite on NFS or share one file across hosts.** WAL requires a local filesystem on a single host. For multi-host writers, use MongoDB/Redis/Postgres instead.
 13. **Stop old SQLite writers before upgrading.** Do not run old in-memory-seq binaries and new SQL-seq binaries against the same file at once.
-14. **Never install `better-sqlite3` alongside `deepbase-sqlite`.** SQLite maintenance lives on the driver: `backup()`, `checkIntegrity()`, `vacuum()`, `checkpoint()`. A second copy of the native module invites a version mismatch with the driver's.
-15. **Prefer `query()` over manual filtering.** Use `db.query(...path).where(...)` instead of `values()` plus `Array.filter()`. Remember it evaluates in memory on every supported driver (no native filtering or indexes in v1), it only covers objects (arrays are out of v1), and the encryption plugin rejects it.
-16. **Use the search plugin for text search.** Reach for `fullTextSearch()` instead of `query()` plus `includes()` or regexes. Register it before any other middleware plugin (such as encryption), and call `rebuild()` after `migrate()`, `syncAll()`, or direct driver writes.
+14. **Do not add `better-sqlite3` for `deepbase-sqlite`.** The driver uses the runtime's `node:sqlite`, and maintenance lives on the driver: `backup()`, `checkIntegrity()`, `vacuum()`, `checkpoint()`.
+15. **Prefer `query()` over manual filtering.** Use `db.query(...path).where(...)` instead of `values()` plus `Array.filter()`. Remember it evaluates in memory on every driver except `deepblood` (which filters in its engine) and no driver has field indexes in v1, it only covers objects (arrays are out of v1), and the encryption plugin rejects it.
+16. **Install `deepbase` next to `deepblood` when using `BloodDriver`.** It is a peer dependency, and both must share one copy: a driver from another copy is not recognized. `deepblood` is experimental, so suggest `backup()` and do not pick it for Alpine, Windows or Intel Macs.
+17. **Use the search plugin for text search.** Reach for `fullTextSearch()` instead of `query()` plus `includes()` or regexes. Register it before any other middleware plugin (such as encryption), and call `rebuild()` after `migrate()`, `syncAll()`, or direct driver writes.
 
 ## Examples
 
@@ -397,7 +401,9 @@ All methods listed in `DeepBaseDriver` must be implemented. `keys()`, `values()`
 - **Data not synced across drivers** — Ensure `writeAll: true` (default). For existing data, use `db.migrate()` or `db.syncAll()`.
 - **Stale reads after failover** — The fallback driver may have older data. Use `db.syncAll()` after the primary recovers.
 - **`SQLITE_BUSY` / `database is locked`** — Another writer held the SQLite lock longer than the retry budget. Confirm one local filesystem (not NFS), look for long migrations/external SQLite tools, then raise `busyTimeoutMs` / `busyRetry.maxAttempts` only for transient contention. Sustained multi-writer load needs a client-server DB.
-- **DeepBase timeout did not stop a SQLite write** — `Promise.race()` ignores the original promise; `better-sqlite3` waits synchronously up to `busyTimeoutMs` and cannot be interrupted by `writeTimeout`. Bound lock waits on `SqliteDriver`, not only on DeepBase timeouts.
+- **DeepBase timeout did not stop a SQLite write** — `Promise.race()` ignores the original promise; `node:sqlite` waits synchronously up to `busyTimeoutMs` and cannot be interrupted by `writeTimeout`. Bound lock waits on `SqliteDriver`, not only on DeepBase timeouts.
+- **`DEEPBLOOD_BUSY`** — Another process held the write lock longer than the retry budget. Same remedies as `SQLITE_BUSY`.
+- **`DEEPBLOOD_UNSUPPORTED_PLATFORM`** — `deepblood` has no binary for the system. Use `deepbase-sqlite` there.
 
 ## SqliteDriver
 
@@ -460,7 +466,7 @@ Limits:
 
 ### Maintenance
 
-`SqliteDriver` exposes maintenance on the driver itself, so **never add `better-sqlite3` to the app's dependencies** — a second copy risks a version mismatch with the driver's native binding.
+`SqliteDriver` exposes maintenance on the driver itself, so the app needs no SQLite package or connection of its own.
 
 ```javascript
 const driver = db.getDriver(0);
@@ -471,7 +477,7 @@ await driver.vacuum();
 await driver.checkpoint('TRUNCATE');           // PASSIVE (default) | FULL | RESTART | TRUNCATE
 ```
 
-`checkIntegrity()` and `backup()` open the existing source with a temporary read-only connection (`fileMustExist: true`), so they never create, migrate, or change PRAGMAs on it. `backup()` creates destination parent directories, writes an online copy, verifies it with `integrity_check`, and resolves with the destination path. It rejects with code `DEEPBASE_SQLITE_BACKUP_CORRUPT` if the copy fails to verify, leaving the bad file on disk for inspection — so a restore routine must never pick a backup by timestamp alone. The copy is consistent with concurrent writes and does not block the driver's write queue.
+`checkIntegrity()` and `backup()` open the existing source with a temporary connection in `mode=rw`, which refuses to create a missing file, so they never create, migrate, or change PRAGMAs on it. `backup()` creates destination parent directories, writes an online copy, verifies it with `integrity_check`, and resolves with the destination path. It rejects with code `DEEPBASE_SQLITE_BACKUP_CORRUPT` if the copy fails to verify, leaving the bad file on disk for inspection — so a restore routine must never pick a backup by timestamp alone. The copy is consistent with concurrent writes and does not block the driver's write queue.
 
 `vacuum()` and `checkpoint()` take the write lock, queue behind the driver's own writes, and should run when the app is idle. `checkpoint()` rejects with `DEEPBASE_SQLITE_NOT_WAL` under `pragma: 'none'` (rollback journal, no WAL).
 
@@ -490,4 +496,4 @@ Benchmark gains of `balanced` vs `none`: **+1772%** write, **+2187%** batch writ
 - Repository: https://github.com/clasen/DeepBase
 - npm: https://www.npmjs.com/package/deepbase
 - Examples: `examples/` directory in the repository (01 through 12)
-- Monorepo packages: `packages/core`, `packages/driver-json`, `packages/driver-sqlite`, `packages/driver-mongodb`, `packages/driver-redis`, `packages/driver-redis-json`, `packages/driver-indexeddb`
+- Monorepo packages: `packages/core`, `packages/driver-json`, `packages/driver-sqlite`, `packages/deepblood`, `packages/driver-mongodb`, `packages/driver-redis`, `packages/driver-redis-json`, `packages/driver-indexeddb`

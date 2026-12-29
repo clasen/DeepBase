@@ -150,38 +150,45 @@ in its own process, on an Apple M4 Max with Node.js 22.23
 
 | Measure | sqlite, 100k | deepblood, 100k | sqlite, 1M | deepblood, 1M |
 |---|---:|---:|---:|---:|
-| Sequential write | 44k/s | 203k/s | 40k/s | 199k/s |
-| upd() | 34k/s | 102k/s | 38k/s | 92k/s |
-| inc() | 44k/s | 196k/s | 31k/s | 197k/s |
-| del() | 21k/s | 195k/s | 66k/s | 196k/s |
-| Concurrent write (1,000 at once) | 179k/s | 391k/s | 162k/s | 536k/s |
-| Concurrent inc() (1,000 at once) | 203k/s | 507k/s | 203k/s | 465k/s |
-| Mixed, 75% reads | 143k/s | 423k/s | 62k/s | 397k/s |
-| Sequential read | 136k/s | 252k/s | 115k/s | 243k/s |
-| Read of one field | 137k/s | 318k/s | 128k/s | 306k/s |
-| Concurrent read | 173k/s | 420k/s | 160k/s | 410k/s |
-| query().where(id =) | 6.1/s | 285/s | 0.4/s | 28.7/s |
-| query().where(range).where(=) | 6.0/s | 202/s | 0.4/s | 19.6/s |
-| query().orderBy().take(10) | 4.0/s | 236/s | 0.2/s | 24.1/s |
-| query().skip().take(10) | 1852/s | 48k/s | 2597/s | 15k/s |
-| get() of every record | 7.2/s | 9.3/s | 0.4/s | 1.0/s |
+| Sequential write | 49k/s | 207k/s | 46k/s | 201k/s |
+| upd() | 37k/s | 112k/s | 41k/s | 101k/s |
+| inc() | 49k/s | 211k/s | 34k/s | 205k/s |
+| del() | 23k/s | 197k/s | 74k/s | 184k/s |
+| Concurrent write (1,000 at once) | 191k/s | 419k/s | 176k/s | 552k/s |
+| Concurrent inc() (1,000 at once) | 221k/s | 550k/s | 210k/s | 535k/s |
+| Mixed, 75% reads | 163k/s | 496k/s | 71k/s | 472k/s |
+| Sequential read, first 1,000 | 150k/s | 293k/s | 127k/s | 277k/s |
+| Sequential read, sustained | 232k/s | 950k/s | 215k/s | 807k/s |
+| Read of one field | 148k/s | 367k/s | 143k/s | 331k/s |
+| Concurrent read | 192k/s | 526k/s | 183k/s | 497k/s |
+| query().where(id =) | 6.7/s | 301/s | 0.4/s | 29.1/s |
+| query().where(range).where(=) | 6.7/s | 226/s | 0.4/s | 22.1/s |
+| query().orderBy().take(10) | 4.6/s | 240/s | 0.3/s | 24.4/s |
+| query().skip().take(10) | 1952/s | 76k/s | 2704/s | 15k/s |
+| get() of every record | 8.1/s | 17.6/s | 0.5/s | 1.3/s |
 | Disk, closed | 21.2 MB | 7.71 MB | 210.2 MB | 96.5 MB |
-| Disk, open after writes | 25.3 MB | 11.5 MB | 215.4 MB | 84.7 MB |
-| Peak RSS, writing | 115.5 MB | 104.7 MB | 165.6 MB | 136.3 MB |
-| Peak RSS, reading | 69.4 MB | 63.1 MB | 87.1 MB | 63.8 MB |
-| Peak RSS, querying | 433.3 MB | 68.9 MB | 2748.9 MB | 183.9 MB |
-| Private memory, writing | 70.4 MB | 62.2 MB | 86.5 MB | 82.5 MB |
-| Private memory, reading | 21.1 MB | 21.4 MB | 21.5 MB | 21.9 MB |
-| Private memory, querying | 358.2 MB | 26.9 MB | 2299.3 MB | 72.7 MB |
+| Disk, open after writes | 25.3 MB | 11.5 MB | 215.4 MB | 84.6 MB |
+| Peak RSS, writing | 115.2 MB | 104.2 MB | 165.4 MB | 134.6 MB |
+| Peak RSS, reading | 69.4 MB | 62.5 MB | 87.1 MB | 62.9 MB |
+| Peak RSS, querying | 432.4 MB | 63.8 MB | 2749.4 MB | 169.7 MB |
+| Private memory, writing | 70.1 MB | 61.9 MB | 86.4 MB | 80.9 MB |
+| Private memory, reading | 21.2 MB | 20.5 MB | 21.3 MB | 20.5 MB |
+| Private memory, querying | 357.1 MB | 21.3 MB | 2299.5 MB | 58.6 MB |
 
 Where the gain is small or absent:
 
+- The first reads of a process are the slowest with both drivers, and deepblood
+  gains less there because the runtime still has to compile its decoder. On Linux
+  arm64 the first 1,000 gain 1.33x and sustained reads 3.16x.
 - Reading the whole collection costs mostly the creation of its JavaScript
   objects, which no storage format avoids.
 - A process that only reads uses the same private memory with both drivers. It
   is the runtime's own.
 - On Bun 1.5 speed improves by more than on Node.js, but private memory while
-  writing 100,000 records was 52 MB against 47 MB.
+  writing 100,000 records was 51 MB against 47 MB.
+
+[Benchmark Results](https://github.com/clasen/DeepBase/blob/main/BENCHMARK_RESULTS.md#deepblood-against-deepbase-sqlite)
+has the Linux and Bun measurements.
 
 ## Building from source
 

@@ -134,10 +134,10 @@ const records = await db.query('users').where('age', '>=', 18).toArray();
 Use Redis as a cache layer:
 
 ```javascript
-import DeepBase from '@deepbase/core';
+import DeepBase from 'deepbase';
 import MongoDriver from 'deepbase-mongodb';
 import { JsonDriver } from 'deepbase-json';
-import RedisDriver from '@deepbase/redis';
+import RedisDriver from 'deepbase-redis-json';
 
 const db = new DeepBase([
   new MongoDriver({ url: 'mongodb://localhost:27017' }),  // Primary

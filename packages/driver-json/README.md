@@ -1,10 +1,10 @@
-# 🌳 DeepBase v3.0
+# 🌳 DeepBase
 
 **The ultimate multi-driver persistence system for Node.js**
 
 DeepBase is a powerful, flexible database abstraction that lets you use multiple storage backends with a single, intuitive API. Write once, persist everywhere.
 
-## ✨ What's New in v3.0
+## ✨ Features
 
 - 🔌 **Driver-based architecture**: Plug and play different storage backends
 - 🔄 **Multi-driver support**: Use multiple backends simultaneously with priority fallback
@@ -17,7 +17,7 @@ DeepBase is a powerful, flexible database abstraction that lets you use multiple
 
 ## 📦 Packages
 
-DeepBase v3.0 is split into modular packages:
+DeepBase is split into modular packages:
 
 - **`deepbase`** - Core library (includes `deepbase-json` as dependency)
 - **`deepbase-json`** - JSON filesystem driver (no external DB dependencies!)
@@ -141,9 +141,9 @@ const entries = await db.entries('products'); // [['laptop', {...}], ['mouse', {
 One of the most powerful features is built-in data migration:
 
 ```javascript
-import DeepBase from '@deepbase/core';
-import JsonDriver from '@deepbase/json';
-import MongoDriver from '@deepbase/mongodb';
+import DeepBase from 'deepbase';
+import JsonDriver from 'deepbase-json';
+import MongoDriver from 'deepbase-mongodb';
 
 // Setup with both drivers
 const db = new DeepBase([
@@ -177,10 +177,10 @@ await db.syncAll();
 For maximum reliability, use multiple backends with priority:
 
 ```javascript
-import DeepBase from '@deepbase/core';
-import MongoDriver from '@deepbase/mongodb';
-import JsonDriver from '@deepbase/json';
-import RedisDriver from '@deepbase/redis';
+import DeepBase from 'deepbase';
+import MongoDriver from 'deepbase-mongodb';
+import JsonDriver from 'deepbase-json';
+import RedisDriver from 'deepbase-redis';
 
 const db = new DeepBase([
   new MongoDriver({ url: 'mongodb://localhost:27017' }),  // Primary
@@ -260,7 +260,7 @@ the property name and `value` the stored value.
 
 ## 🔒 Concurrency Safety
 
-DeepBase v3.0+ provides **built-in race condition protection** for all drivers:
+DeepBase provides **built-in race condition protection** for all drivers:
 
 ### Protected Operations
 - ✅ `inc()` / `dec()` - Atomic increment/decrement
@@ -336,7 +336,7 @@ See [`examples/09-timeout.js`](./examples/09-timeout.js) for examples and [`TIME
 
 ## 🎯 Available Drivers
 
-### JSON Driver (`@deepbase/json`)
+### JSON Driver (`deepbase-json`)
 
 Filesystem-based JSON storage. Perfect for:
 - Development and testing
@@ -353,7 +353,7 @@ new JsonDriver({
 })
 ```
 
-### SQLite Driver (`@deepbase/sqlite`)
+### SQLite Driver (`deepbase-sqlite`)
 
 SQLite embedded database. Perfect for:
 - Production applications
@@ -372,7 +372,7 @@ new SqliteDriver({
 
 No external dependencies required - embedded database!
 
-### MongoDB Driver (`@deepbase/mongodb`)
+### MongoDB Driver (`deepbase-mongodb`)
 
 MongoDB storage. Perfect for:
 - Production applications
@@ -393,7 +393,7 @@ Requires MongoDB:
 docker run -d -p 27017:27017 mongodb/mongodb-community-server:latest
 ```
 
-### Redis Driver (`@deepbase/redis`)
+### Redis Driver (`deepbase-redis`)
 
 Vanilla Redis storage (no modules required). Perfect for:
 - Caching
@@ -415,7 +415,7 @@ docker run -d -p 6379:6379 redis:latest
 
 **Note:** Uses JSON serialization. For atomic JSON operations, use `deepbase-redis-json` instead.
 
-### Redis-JSON Driver (`@deepbase/redis-json`)
+### Redis-JSON Driver (`deepbase-redis-json`)
 
 Redis Stack storage with RedisJSON module. Perfect for:
 - Caching with large nested objects
@@ -536,7 +536,7 @@ for key rotation, error codes, and limits.
 Extend `DeepBaseDriver` to create your own drivers:
 
 ```javascript
-import { DeepBaseDriver } from '@deepbase/core';
+import { DeepBaseDriver } from 'deepbase';
 
 class MyCustomDriver extends DeepBaseDriver {
   async connect() { /* ... */ }

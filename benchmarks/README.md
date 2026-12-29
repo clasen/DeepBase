@@ -18,6 +18,7 @@ npm run bench:redis       # Redis driver (vanilla) only
 npm run bench:redis-json  # Redis-JSON driver only
 npm run bench:sqlite      # SQLite (node:sqlite) driver only
 npm run bench:drizzle     # Drizzle ORM + SQLite driver only
+npm run bench:blood       # deepblood against deepbase-sqlite
 npm run bench:compare     # Compare all drivers (includes Drizzle)
 npm run bench:migration   # Migration performance
 ```
@@ -67,6 +68,18 @@ How to read the output:
 - Compare `safe`/`balanced`/`fast` with the same scenario to quantify durability vs throughput.
 
 The script also writes a JSON artifact to `benchmarks/results/` so runs can be compared over time.
+
+### deepblood against SQLite
+
+Measures speed, disk and memory of both drivers, with every sample in its own
+process. It needs the compiled `deepblood` binary.
+
+```bash
+npm run bench:blood -- --sizes 1000,100000 --runs 15
+```
+
+The "Goal" column holds the targets the driver was designed against. See the
+[latest results](../BENCHMARK_RESULTS.md#deepblood-against-deepbase-sqlite).
 
 ### Memory Metrics Explained
 
