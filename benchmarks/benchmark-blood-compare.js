@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const OPS = 1000;
 const SMALL_OPS = 200;
+const SUSTAINED_OPS = 50000;
 const DRIVERS = {
   sqlite: { file: '../packages/driver-sqlite/src/index.js', name: 'SqliteDriver', extension: '.db', options: { pragma: 'balanced' } },
   blood: { file: '../packages/deepblood/src/index.js', name: 'BloodDriver', extension: '.dblood', options: { durability: 'balanced' } },
@@ -103,6 +104,10 @@ async function measureReads(driverName, dir, size) {
   results.readField = await rate(OPS, i => db.get('users', pick(i), 'name'));
   results.concurrentRead = await burst(OPS, i => db.get('users', pick(i)));
   Object.assign(results, memory());
+  // The reads above include the start of the process, while the runtime still
+  // interprets the driver. This is the speed a long-running process settles at.
+  await rate(SUSTAINED_OPS, i => db.get('users', pick(i)));
+  results.sustainedRead = await rate(SUSTAINED_OPS, i => db.get('users', pick(i)));
   return results;
 }
 
@@ -130,7 +135,8 @@ const ROWS = [
   ['writes', 'concurrentWrite', 'Concurrent write (1,000 at once)', 'rate', 1.5],
   ['writes', 'concurrentIncrement', 'Concurrent inc() (1,000 at once)', 'rate'],
   ['writes', 'mixed', 'Mixed, 75% reads', 'rate'],
-  ['reads', 'read', 'Sequential read', 'rate', 1.3],
+  ['reads', 'read', 'Sequential read, first 1,000', 'rate', 1.3],
+  ['reads', 'sustainedRead', 'Sequential read, sustained', 'rate'],
   ['reads', 'readField', 'Read of one field', 'rate'],
   ['reads', 'concurrentRead', 'Concurrent read', 'rate'],
   ['queries', 'where', 'query().where(id =)', 'rate', 5],

@@ -12,9 +12,6 @@ const SHAPE8 = 0x89;
 const OBJECT = 0x8a;
 const SHAPE16 = 0x8b;
 
-// Longer strings decode faster through the runtime than one character at a time.
-const SHORT_STRING = 24;
-
 const ESCAPED = /[\0\x01]/;
 
 function escapeSegment(segment) {
@@ -82,21 +79,7 @@ export class Decoder {
       return start;
     };
 
-    const text = length => {
-      const start = take(length);
-      const end = at;
-      if (length < SHORT_STRING) {
-        let out = '';
-        let i = start;
-        for (; i < end; i++) {
-          const byte = buf[i];
-          if (byte > 127) break;
-          out += String.fromCharCode(byte);
-        }
-        if (i === end) return out;
-      }
-      return buf.utf8Slice(start, end);
-    };
+    const text = length => buf.utf8Slice(take(length), at);
 
     const compile = id => {
       const outer = buf;
