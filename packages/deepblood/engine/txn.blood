@@ -186,6 +186,7 @@ pub fn Db.restart(mut db: Db, f: [u8], base: Base) {
         let _ = db.enc.shapes.add(f[from..to])
         from = to
     }
+    db.indexes = read_catalog(f, base.catalog)
     db.reset_pending()
 }
 

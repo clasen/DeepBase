@@ -13,6 +13,9 @@ pub struct Db {
     val: std.bytes.Bytes
     /// Shapes known when the open transaction started.
     tx_shapes: u64
+    pub indexes: Vec<Index>
+    pub wishes: Vec<Wish>
+    pub policy: IndexPolicy
 }
 
 pub fn Db.new() -> Db {
@@ -25,6 +28,9 @@ pub fn Db.new() -> Db {
         vacant: 0,
         val: std.bytes.Bytes.new(),
         tx_shapes: 0,
+        indexes: [],
+        wishes: [],
+        policy: IndexPolicy { min_records: 0, after_scans: 0, per_collection: 0, fetch_cost: FETCH_COST },
     }
     db.log.pending.resize(FRAME_HEADER, 0)
     db
@@ -136,6 +142,13 @@ pub fn Base.after(b: Base, f: [u8], p: BasePos) -> BasePos {
     if p.row + 1 < b.leaf(f, p.leaf).n { BasePos { leaf: p.leaf, row: p.row + 1 } } else { BasePos { leaf: p.leaf + 1, row: 0 } }
 }
 
+/// About how many rows lie between two positions, from the size of a leaf half way.
+pub fn Base.count(b: Base, f: [u8], from: BasePos, to: BasePos) -> u64 {
+    if from.leaf >= to.leaf { return if to.row > from.row { to.row - from.row } else { 0 } }
+    let between = to.leaf - from.leaf - 1
+    b.leaf(f, from.leaf).n - from.row + between * b.leaf(f, from.leaf + (between + 1) / 2).n + to.row
+}
+
 /// Walks live rows in key order between two bounds, merging the main file with the log.
 pub struct Cursor {
     leaf: u64
@@ -152,16 +165,29 @@ const NO_LEAF: Leaf = Leaf { at: 0, n: 0, prefix_at: 0, prefix_len: 0, min_seq: 
 
 /// Rows strictly below `prefix`; all rows for the empty key.
 pub fn Db.below(db: Db, f: [u8], wal: [u8], prefix: [u8]) -> Cursor {
-    if prefix.len() == 0 {
-        return db.between(f, wal, BasePos { leaf: 0, row: 0 }, BasePos { leaf: db.base.leaves(f), row: 0 }, db.mem.first(), db.mem.end())
-    }
+    let (from, end) = db.base_range(f, prefix)
+    let (m, m_end) = db.log_range(wal, prefix)
+    db.between(f, wal, from, end, m, m_end)
+}
+
+/// The main file's rows strictly below `prefix`; all of them for the empty key.
+pub fn Db.base_range(db: Db, f: [u8], prefix: [u8]) -> (BasePos, BasePos) {
+    if prefix.len() == 0 { return (BasePos { leaf: 0, row: 0 }, BasePos { leaf: db.base.leaves(f), row: 0 }) }
     let past = prefix.to_vec()
     past[prefix.len() - 1] = 1
     let from = db.base.seek(f, prefix)
     if db.base.row(f, from) is .Some(r) && r.key_is(f, prefix) { from = db.base.after(f, from) }
+    (from, db.base.seek(f, past))
+}
+
+/// The log's entries strictly below `prefix`; all of them for the empty key.
+pub fn Db.log_range(db: Db, wal: [u8], prefix: [u8]) -> (MemPos, MemPos) {
+    if prefix.len() == 0 { return (db.mem.first(), db.mem.end()) }
+    let past = prefix.to_vec()
+    past[prefix.len() - 1] = 1
     let (m, hit) = db.mem.seek(db.log, wal, prefix)
     let (m_end, _) = db.mem.seek(db.log, wal, past)
-    db.between(f, wal, from, db.base.seek(f, past), if hit { db.mem.after(m) } else { m }, m_end)
+    (if hit { db.mem.after(m) } else { m }, m_end)
 }
 
 pub fn Db.between(db: Db, f: [u8], wal: [u8], from: BasePos, end: BasePos, m: MemPos, m_end: MemPos) -> Cursor {

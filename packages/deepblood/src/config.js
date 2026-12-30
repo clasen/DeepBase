@@ -23,6 +23,14 @@ export const BLOOD_CONFIG = Object.freeze({
   }),
   // Free space at the end of the main file worth giving back while it is open.
   reclaimBytes: 1 * MB,
+  // An index is built once a query has scanned a collection in vain often
+  // enough to have paid for it, and dropped when its upkeep outweighs its use.
+  index: Object.freeze({
+    // A scan of fewer records takes a fraction of a millisecond.
+    minRecords: 10000,
+    afterScans: 16,
+    maxPerCollection: 4,
+  }),
   readBuffer: Object.freeze({
     initialBytes: 16 * KB,
     // A larger buffer, grown by one big read, is dropped once that read is decoded.
@@ -36,7 +44,7 @@ function assertNonNegativeInteger(name, value) {
   }
 }
 
-export function resolveBloodConfig({ durability, busyTimeoutMs, busyRetry } = {}) {
+export function resolveBloodConfig({ durability, busyTimeoutMs, busyRetry, autoIndex } = {}) {
   const resolvedDurability = durability ?? BLOOD_CONFIG.defaultDurability;
   if (!Object.hasOwn(BLOOD_CONFIG.durabilityLevels, resolvedDurability)) {
     throw new TypeError(`durability must be one of: ${Object.keys(BLOOD_CONFIG.durabilityLevels).join(', ')}`);
@@ -59,9 +67,15 @@ export function resolveBloodConfig({ durability, busyTimeoutMs, busyRetry } = {}
     throw new TypeError('busyRetry.maxDelayMs must be greater than or equal to busyRetry.baseDelayMs');
   }
 
+  const resolvedAutoIndex = autoIndex ?? true;
+  if (typeof resolvedAutoIndex !== 'boolean') {
+    throw new TypeError('autoIndex must be a boolean');
+  }
+
   return {
     durability: resolvedDurability,
     busyTimeoutMs: resolvedBusyTimeoutMs,
     busyRetry: resolvedBusyRetry,
+    autoIndex: resolvedAutoIndex,
   };
 }

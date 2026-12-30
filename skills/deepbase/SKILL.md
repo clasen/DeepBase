@@ -178,7 +178,7 @@ new DeepBase(drivers, {
 |--------|-------------|
 | `JsonDriver` | `path` (directory), `name` (filename), `stringify` / `parse` (custom serialization) |
 | `SqliteDriver` | `path` (directory), `name` (database filename), `pragma` (`'none'` \| `'safe'` \| `'balanced'` \| `'fast'`, default `'balanced'`), `busyTimeoutMs` (native lock wait ms, default `5000`), `busyRetry` (`{ maxAttempts, baseDelayMs, maxDelayMs }`) |
-| `BloodDriver` / `DeepBlood` | `path` (absolute directory), `name` (database filename), `durability` (`'fast'` \| `'balanced'` \| `'safe'`, default `'balanced'`), `busyTimeoutMs`, `busyRetry`. `DeepBlood` takes the DeepBase options as a second argument |
+| `BloodDriver` / `DeepBlood` | `path` (absolute directory), `name` (database filename), `durability` (`'fast'` \| `'balanced'` \| `'safe'`, default `'balanced'`), `busyTimeoutMs`, `busyRetry`, `autoIndex` (default `true`). `DeepBlood` takes the DeepBase options as a second argument |
 | `MongoDriver` | `url`, `database`, `collection` |
 | `RedisDriver` | `url`, `prefix` |
 | `RedisJsonDriver` | `url`, `prefix` (requires Redis Stack with RedisJSON module) |
@@ -202,7 +202,7 @@ Follow these rules when generating DeepBase code:
 12. **Never put SQLite on NFS or share one file across hosts.** WAL requires a local filesystem on a single host. For multi-host writers, use MongoDB/Redis/Postgres instead.
 13. **Stop old SQLite writers before upgrading.** Do not run old in-memory-seq binaries and new SQL-seq binaries against the same file at once.
 14. **Do not add `better-sqlite3` for `deepbase-sqlite`.** The driver uses the runtime's `node:sqlite`, and maintenance lives on the driver: `backup()`, `checkIntegrity()`, `vacuum()`, `checkpoint()`.
-15. **Prefer `query()` over manual filtering.** Use `db.query(...path).where(...)` instead of `values()` plus `Array.filter()`. Remember it evaluates in memory on every driver except `deepblood` (which filters in its engine) and no driver has field indexes in v1, it only covers objects (arrays are out of v1), and the encryption plugin rejects it.
+15. **Prefer `query()` over manual filtering.** Use `db.query(...path).where(...)` instead of `values()` plus `Array.filter()`. Remember it evaluates in memory on every driver except `deepblood` (which filters in its engine and indexes large collections by itself), it only covers objects (arrays are out of v1), and the encryption plugin rejects it.
 16. **Install `deepbase` next to `deepblood` when using `BloodDriver`.** It is a peer dependency, and both must share one copy: a driver from another copy is not recognized. `deepblood` is experimental, so suggest `backup()` and do not pick it for Alpine, Windows or Intel Macs.
 17. **Use the search plugin for text search.** Reach for `fullTextSearch()` instead of `query()` plus `includes()` or regexes. Register it before any other middleware plugin (such as encryption), and call `rebuild()` after `migrate()`, `syncAll()`, or direct driver writes.
 
@@ -288,7 +288,7 @@ await db.query('users').count();
 await db.query('users').any();
 ```
 
-Building the chain performs no I/O; terminal methods run it through the current read policy (`readFirst`, `readTimeout`, read hooks). Steps run in chain order and, without `orderBy()`, records are ordered by key ascending. Comparisons are strict, missing fields never match (not even `null`), a missing path returns an empty collection, and a path that does not hold an object rejects naming the path. Drivers read the stored object and evaluate in memory; filters are never pushed into the storage engine, so v1 promises no native filtering or field indexes. One exception is pagination: `deepbase-sqlite` answers a chain that *starts* with `skip()`/`take()` (including `first()`/`any()`) from the key index and rebuilds only the kept records, bounded by the driver's `queryWindowMaxRecords`/`queryWindowMaxProbes` budgets. The encryption plugin rejects `query()`.
+Building the chain performs no I/O; terminal methods run it through the current read policy (`readFirst`, `readTimeout`, read hooks). Steps run in chain order and, without `orderBy()`, records are ordered by key ascending. Comparisons are strict, missing fields never match (not even `null`), a missing path returns an empty collection, and a path that does not hold an object rejects naming the path. Most drivers read the stored object and evaluate in memory, so v1 promises no native filtering or field indexes. Two exceptions: `deepblood` filters and sorts in its engine and builds field indexes by itself (`autoIndex: false` turns them off), and `deepbase-sqlite` answers a chain that *starts* with `skip()`/`take()` (including `first()`/`any()`) from the key index and rebuilds only the kept records, bounded by the driver's `queryWindowMaxRecords`/`queryWindowMaxProbes` budgets. The encryption plugin rejects `query()`.
 
 ### Full-text search
 

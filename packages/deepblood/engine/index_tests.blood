@@ -1,0 +1,297 @@
+namespace deepblood
+
+const POLICY: IndexPolicy = IndexPolicy { min_records: 1, after_scans: 3, per_collection: 4, fetch_cost: 0 }
+
+/// A database whose collection `u` changes at random.
+struct Shop {
+    db: Db
+    file: Vec<u8>
+    wal: std.bytes.Bytes
+}
+
+fn Shop.new() -> Shop {
+    let wal = std.bytes.Bytes.new()
+    push_log_header(mut wal, 0)
+    let s = Shop { db: Db.new(), file: [], wal }
+    s.db.policy = POLICY
+    s
+}
+
+fn scalar(mut t: std.Tape) -> str {
+    match t.pick(12) {
+        0 => "null"
+        1 => "true"
+        2 => "false"
+        3 => "-${t.pick(4)}.5"
+        4 => "${t.pick(4)}.25"
+        5 => "1e300"
+        6 => "\"\""
+        7 => "\"a\""
+        8 => "\"a\\u0000\""
+        9 => "\"a\\u0001b\""
+        10 => "\"\\ud83d\\ude00\""
+        _ => std.text.show(t.pick(70))
+    }
+}
+
+fn field_value(mut t: std.Tape) -> str {
+    match t.pick(10) {
+        0 => "[1,2]"
+        1 => "{\"b\":${scalar(mut t)}}"
+        2 => "\"\\ud800\""
+        _ => scalar(mut t)
+    }
+}
+
+fn record_json(mut t: std.Tape) -> str {
+    match t.pick(8) {
+        0 => scalar(mut t)
+        1 => "{\"z\":${field_value(mut t)}}"
+        _ => "{\"a\":${field_value(mut t)},\"z\":${field_value(mut t)}}"
+    }
+}
+
+fn Shop.put(mut s: Shop, key: [u8], json: str) {
+    let _ = try { s.db.set(s.file, s.wal, key, std.bytes.of_str(json))? is .Done } catch { ValueError.BadJson | ValueError.TooDeep => false }
+}
+
+fn Shop.commit(mut s: Shop) {
+    if !s.db.has_changes() { return }
+    s.db.seal()
+    s.wal.push_bytes(s.db.log.pending)
+    s.db.committed()
+}
+
+fn Shop.fold(mut s: Shop, how: Rewrite) needs { std.sys.Fs } fails { std.sys.IoError } {
+    s.commit()
+    let fd = std.sys.Fs.open("db", .ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    assert s.db.checkpoint(s.file, s.wal, fd, "db", how, .Balanced, [])?
+    s.file = std.sys.Fs.read("db")?
+    s.wal.clear()
+    push_log_header(mut s.wal, s.db.base.gen)
+    // As another process would find it.
+    let base = s.db.base
+    if Base.read(s.file) is .Some(b) { base = b }
+    s.db.restart(s.file, base)
+}
+
+fn place(names: Vec<str>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    push_varint(mut out, 2)
+    out.push_bytes(b"u\x00")
+    push_varint(mut out, names.len())
+    for n in names { push_utf8(mut out, std.bytes.of_str(n)) }
+    out.view_of().to_vec()
+}
+
+fn Shop.steps(s: Shop, mut t: std.Tape) -> str {
+    let field = if t.pick(3) == 0 { "[\"a\",\"b\"]" } else { "[\"a\"]" }
+    let one = match t.pick(6) {
+        0 => "[0,0,$field,[${scalar(mut t)},${scalar(mut t)}]]"
+        1 => "[0,2,$field,[${scalar(mut t)}]]"
+        2 => "[0,3,$field,[${scalar(mut t)}]],[0,4,$field,[${scalar(mut t)}]]"
+        3 => "[0,5,$field,[${scalar(mut t)}]]"
+        _ => "[0,0,$field,[${scalar(mut t)}]]"
+    }
+    let more = match t.pick(6) {
+        0 => ",[0,1,[\"z\"],[1]]"
+        1 => ",[2,1,[],[]],[3,2,[],[]]"
+        2 => ",[1,1,[\"z\"],[]],[3,3,[],[]]"
+        _ => ""
+    }
+    let _ = s
+    "[$one$more]"
+}
+
+/// The result of a query, or nothing when it is left to JavaScript.
+fn Shop.ask_for(s: Shop, steps: str, mut lesson: Lesson) -> Option<Vec<u8>> {
+    let out = std.bytes.Bytes.new()
+    let ok = try {
+        s.db.query(s.file, s.wal, b"u\x00", std.bytes.of_str(steps), mut lesson, mut out)?
+        true
+    } catch {
+        QueryError.Unsupported => false
+        ValueError.BadJson | ValueError.TooDeep => { assert false }
+    }
+    if ok { .Some(out.view_of().to_vec()) } else { .None }
+}
+
+/// Queries give what a scan gives. An index can lead around an array that a scan meets, and a scan cut
+/// short by `take` can end before one that the log shows. JavaScript then runs that side's query.
+fn Shop.agrees(mut s: Shop, mut t: std.Tape) -> bool {
+    let steps = s.steps(mut t)
+    let lesson = no_lesson()
+    let got = s.ask_for(steps, mut lesson)
+    let hidden = std.mem.take(mut s.db.indexes)
+    let want = s.ask_for(steps, mut lesson)
+    s.db.indexes = move hidden
+    let .Some(w) = want else { return true }
+    if got is .Some(g) { std.bytes.eq(g, w) } else { steps.contains("[3,") }
+}
+
+/// Every index holds exactly the rows a new one would.
+fn Shop.exact(s: Shop) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found = std.bytes.Bytes.new()
+    s.db.check(s.file, mut found)
+    if !std.bytes.eq(found, b"ok") { return false }
+    let again = Shop.new()
+    let c = s.db.below(s.file, s.wal, [])
+    while c.next(s.db, s.file, s.wal) is .Some(r) {
+        let key = std.bytes.Bytes.new()
+        r.push_key(s.file, 0, mut key)
+        push_op(mut again.db.log.pending, OP_PUT, key)
+        push_varint(mut again.db.log.pending, r.seq)
+        push_varint(mut again.db.log.pending, r.v_len)
+        again.db.log.pending.push_bytes(s.file[r.v_at..r.v_at + r.v_len])
+    }
+    for id in 0..s.db.enc.shapes.len() { let _ = again.db.enc.shapes.add(s.db.enc.shapes.def(id)) }
+    if !again.db.has_changes() { return s.db.indexes.len() == 0 }
+    again.db.seal()
+    again.wal.push_bytes(again.db.log.pending)
+    again.db.log.pending.truncate(FRAME_HEADER)
+    if again.db.replay(again.file, again.wal) != again.wal.len() { return false }
+    for x in s.db.indexes {
+        again.db.indexes.push(Index { key: x.key.clone(), path: x.path.clone(), dir: Extent { at: 0, len: 0, crc: 0 }, slot: x.slot, debt: 0, fresh: true })
+    }
+    let fd = std.sys.Fs.open("again", .ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if !again.db.checkpoint(again.file, again.wal, fd, "again", .Touched, .Balanced, [])? { return false }
+    let g = std.sys.Fs.read("again")?
+    if again.db.indexes.len() != s.db.indexes.len() { return false }
+    for i in 0..s.db.indexes.len() {
+        let a = Db.new()
+        a.base = s.db.indexes[i].tree(s.db.base)
+        let b = Db.new()
+        b.base = again.db.indexes[i].tree(again.db.base)
+        let x = a.below(s.file, [], [])
+        let y = b.below(g, [], [])
+        loop () {
+            let p = x.next(a, s.file, [])
+            let q = y.next(b, g, [])
+            let .Some(r) = p else {
+                if q is .Some(_) { return false }
+                break
+            }
+            let .Some(o) = q else { return false }
+            let k = std.bytes.Bytes.new()
+            o.push_key(g, 0, mut k)
+            if !r.key_is(s.file, k) { return false }
+            continue()
+        }
+    }
+    true
+}
+
+fn Shop.live(mut s: Shop, mut t: std.Tape, steps: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for _i in 0..steps {
+        let key: Vec<u8> = [117, 0, 97 + t.pick(26).to_u8(), 97 + t.pick(4).to_u8(), 0]
+        let roll = t.pick(100)
+        if roll < 60 {
+            let json = record_json(mut t)
+            s.put(key, json)
+        } else if roll < 66 {
+            // A record kept as one row per field.
+            let _ = s.db.del(s.file, s.wal, key)
+            for name in 97..99u8 {
+                key.truncate(5)
+                key.push(name)
+                key.push(0)
+                let json = scalar(mut t)
+                s.put(key, json)
+            }
+        } else if roll < 80 {
+            let _ = s.db.del(s.file, s.wal, key)
+        } else if roll < 81 {
+            if t.pick(2) == 0 { s.db.clear_op(s.file, s.wal, []) } else { let _ = s.db.del(s.file, s.wal, b"u\x00") }
+        } else if roll < 84 {
+            s.db.rollback(s.file, s.wal)
+        } else if roll < 90 {
+            s.commit()
+        } else {
+            if t.pick(3) == 0 {
+                s.commit()
+                let _ = s.db.ask(place(if t.pick(2) == 0 { ["a"] } else { ["a", "b"] }))
+            }
+            s.fold(match t.pick(4) { 0 => .All, 1 => .Past(FILE_START + s.db.base.live / 2), _ => .Touched })?
+            assert s.exact()?
+        }
+        if t.pick(3) == 0 { assert s.agrees(mut t) }
+    }
+}
+
+test "indexed queries give what a scan gives, whatever happens to the collection" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        let s = Shop.new()
+        s.db.policy.after_scans = 1000000
+        s.live(mut t, 400)?
+    }
+}
+
+test "a scan asks for the field that narrows it, once the scans add up" {
+    provide { std.sys.MemFs } {
+        let s = Shop.new()
+        s.db.policy.min_records = 100
+        s.db.policy.fetch_cost = 1
+        for i in 0..200u64 { s.put([117, 0, 97 + (i / 26).to_u8(), 97 + (i % 26).to_u8(), 0], "{\"a\":$i,\"z\":${i % 2}}") }
+        s.commit()
+        let steps = "[[0,0,[\"z\"],[1]],[0,0,[\"a\"],[7]]]"
+        for round in 1..4u64 {
+            let l = no_lesson()
+            assert s.ask_for(steps, mut l) is .Some(_)
+            assert l.waste == 200 && l.path.len() == 1
+            assert s.db.learn(b"u\x00", l) == (round == 3)
+        }
+        let wish = std.bytes.Bytes.new()
+        s.db.take_wish(mut wish)
+        assert std.bytes.eq(wish, place(["a"]))
+        assert s.db.ask(wish)
+        s.fold(.Touched)?
+        assert s.db.indexes.len() == 1 && !s.db.ask(wish)
+        let l = no_lesson()
+        assert s.ask_for(steps, mut l) is .Some(_)
+        assert l.waste == 0 && l.slot == 0 && l.saved > 100
+        // Half the records match, so an index would not help.
+        assert s.ask_for("[[0,0,[\"z\"],[1]]]", mut l) is .Some(_)
+        assert l.waste == 0
+    }
+}
+
+test "an index that only costs is dropped, and one that is used stays" {
+    for used in 0..2u64 {
+        provide { std.sys.MemFs } {
+            let s = Shop.new()
+            for i in 0..100u64 { s.put([117, 0, 97 + (i / 26).to_u8(), 97 + (i % 26).to_u8(), 0], "{\"a\":$i}") }
+            s.commit()
+            assert s.db.ask(place(["a"]))
+            s.fold(.Touched)?
+            for round in 0..10u64 {
+                s.put([117, 0, 97, 97, 0], "{\"a\":${1000 + round}}")
+                s.commit()
+                let fd = std.sys.Fs.open("db", .ReadWriteCreate)?
+                defer std.sys.Fs.close_quiet(move fd)
+                let credit: Vec<u64> = [used * 100]
+                assert s.db.checkpoint(s.file, s.wal, fd, "db", .Touched, .Balanced, credit)?
+                s.file = std.sys.Fs.read("db")?
+                s.wal.clear()
+                push_log_header(mut s.wal, s.db.base.gen)
+            }
+            assert s.db.indexes.len() == used
+        }
+    }
+}
+
+test "packing without automatic indexes removes them" {
+    provide { std.sys.MemFs } {
+        let s = Shop.new()
+        for i in 0..100u64 { s.put([117, 0, 97 + (i / 26).to_u8(), 97 + (i % 26).to_u8(), 0], "{\"a\":$i}") }
+        s.commit()
+        assert s.db.ask(place(["a"]))
+        s.fold(.Touched)?
+        s.db.policy.per_collection = 0
+        s.fold(.Touched)?
+        assert s.db.indexes.len() == 1
+        s.fold(.All)?
+        assert s.db.indexes.len() == 0 && s.db.base.catalog.len == 0
+    }
+}

@@ -17,6 +17,11 @@ struct Handle {
     /// Last result, kept while it does not fit the caller's buffer.
     res: std.bytes.Bytes
     error: str
+    /// Records each index spared, by slot, for the next checkpoint.
+    credit: Vec<u64>
+    /// What the last query showed.
+    lesson: Lesson
+    ripe: bool
 }
 
 linear struct Files {
@@ -28,8 +33,19 @@ linear struct Files {
 
 @export("dbl_new")
 pub fn c_new() -> u64 {
-    let h = Handle { db: Db.new(), key: std.bytes.Bytes.new(), res: std.bytes.Bytes.new(), error: "" }
+    let h = Handle { db: Db.new(), key: std.bytes.Bytes.new(), res: std.bytes.Bytes.new(), error: "", credit: [], lesson: no_lesson(), ripe: false }
     match move std.hot.try_box_new<Handle>(move h) { .Ok(x) => x, .Err(_) => 0 }
+}
+
+fn no_lesson() -> Lesson { Lesson { waste: 0, path: [], slot: NONE, saved: 0 } }
+
+/// Sets when the engine asks for indexes. `per_collection` 0 turns that off.
+@export("dbl_index_policy")
+pub fn c_index_policy(h: u64, min_records: u64, after_scans: u64, per_collection: u64) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        x.db.policy = IndexPolicy { min_records, after_scans, per_collection, fetch_cost: FETCH_COST }
+        OK
+    } ?? E_HANDLE
 }
 
 @export("dbl_open_files")
@@ -125,8 +141,11 @@ pub fn c_load(h: u64, f: [u8], wal: [u8], gen: u64) -> i64 {
             if f.len() > 0 && !log_is_for(wal, 0) { return E_CORRUPT }
             Base.empty()
         }
-        if !base.intact(f, base.dir) || !base.intact(f, base.shapes) { return E_CORRUPT }
+        if !base.intact(f, base.dir) || !base.intact(f, base.shapes) || !base.intact(f, base.catalog) { return E_CORRUPT }
         x.db.restart(f, base)
+        for i in x.db.indexes {
+            if !base.intact(f, i.dir) { return E_CORRUPT }
+        }
         base.gen.to_i64() + 1
     } ?? E_HANDLE
 }
@@ -178,8 +197,11 @@ pub fn c_query(h: u64, f: [u8], wal: [u8], key: [u16], steps: [u8], mut out: [u8
         x.key.clear()
         push_key_utf16(mut x.key, key)
         x.res.clear()
+        x.lesson = no_lesson()
+        x.ripe = false
         try {
-            x.db.query(f, wal, x.key, steps, mut x.res)?
+            x.db.query(f, wal, x.key, steps, mut x.lesson, mut x.res)?
+            x.ripe = x.db.learn(x.key, x.lesson)
             OK
         } catch {
             QueryError.Unsupported => E_QUERY
@@ -188,6 +210,44 @@ pub fn c_query(h: u64, f: [u8], wal: [u8], key: [u16], steps: [u8], mut out: [u8
         }
     } ?? E_HANDLE
     if r == OK { c_fetch(h, mut out) } else { r }
+}
+
+/// Copies `[slot of the index the last query used plus one, records it spared, whether an index is now
+/// worth building]`.
+@export("dbl_lesson")
+pub fn c_lesson(h: u64, mut out: [u64]) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        out[0] = if x.lesson.slot == NONE { 0 } else { x.lesson.slot + 1 }
+        out[1] = x.lesson.saved
+        out[2] = if x.ripe { 1 } else { 0 }
+        OK
+    } ?? E_HANDLE
+}
+
+/// Copies a description of the index most worth building, for `ask_index` of another handle.
+@export("dbl_take_wish")
+pub fn c_take_wish(h: u64, mut out: [u8]) -> i64 {
+    let r = std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        x.res.clear()
+        x.db.take_wish(mut x.res)
+        OK
+    } ?? E_HANDLE
+    if r == OK { c_fetch(h, mut out) } else { r }
+}
+
+/// Makes the next checkpoint build an index. Returns 1 when it will, 2 when there is no need.
+@export("dbl_ask_index")
+pub fn c_ask_index(h: u64, wish: [u8]) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x => if x.db.ask(wish) { 1 } else { 2 } } ?? E_HANDLE
+}
+
+/// Hands over the records each index spared, by slot, before a checkpoint.
+@export("dbl_credit")
+pub fn c_credit(h: u64, by_slot: [u64]) -> i64 {
+    std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
+        x.credit = by_slot.to_vec()
+        OK
+    } ?? E_HANDLE
 }
 
 /// Copies the encoded field names of shape `id`.
@@ -310,7 +370,8 @@ fn perform(mut x: Handle, fs: Files, f: [u8], wal: [u8], job: Job, sync: Durabil
         .Checkpoint(mode) => {
             let live = x.db.base.live
             let how: Rewrite = if mode == 0 { .Touched } else if mode == 1 { .Past(live + live / 20) } else { .All }
-            if !x.db.checkpoint(f, wal, fs.main, fs.main_path, how, sync)? { return E_CORRUPT }
+            if !x.db.checkpoint(f, wal, fs.main, fs.main_path, how, sync, x.credit)? { return E_CORRUPT }
+            x.credit.clear()
             x.db.base.gen.to_i64() + 1
         }
         .ResetLog { file_len, reclaim } => {
@@ -360,13 +421,13 @@ pub fn c_reset_log(h: u64, files: u64, file_len: u64, reclaim: u64, sync: u32) -
 pub fn c_check(h: u64, f: [u8], mut out: [u8]) -> i64 {
     let r = std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
         x.res.clear()
-        x.db.base.check(f, mut x.res)
+        x.db.check(f, mut x.res)
         OK
     } ?? E_HANDLE
     if r == OK { c_fetch(h, mut out) } else { r }
 }
 
-/// Copies `[generation, live bytes, end, committed tail]`.
+/// Copies `[generation, live bytes, end, committed tail, indexes]`.
 @export("dbl_stats")
 pub fn c_stats(h: u64, mut out: [u64]) -> i64 {
     std.hot.try_with_box_mut<Handle, i64>(h) { mut x =>
@@ -374,6 +435,7 @@ pub fn c_stats(h: u64, mut out: [u64]) -> i64 {
         out[1] = x.db.base.live
         out[2] = x.db.base.end
         out[3] = x.db.log.tail
+        out[4] = x.db.indexes.len()
         OK
     } ?? E_HANDLE
 }

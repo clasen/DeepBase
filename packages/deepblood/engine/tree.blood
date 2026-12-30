@@ -1,7 +1,7 @@
 namespace deepblood
 
-/// The main file: two header slots, then leaves, one directory and one shape table, each written
-/// once and never changed in place. A checkpoint writes the new pieces into space the current
+/// The main file: two header slots, then leaves, one directory, one shape table and the trees of the
+/// indexes, each written once and never changed in place. A checkpoint writes the new pieces into space the current
 /// header does not use and then replaces the older header slot.
 pub const FILE_START: u64 = 4096
 const HEADER_SLOT: u64 = 2048
@@ -26,11 +26,13 @@ pub struct Base {
     /// Bytes in use, and the offset past the last one.
     pub live: u64
     pub end: u64
+    /// The list of indexes. Versions without indexes leave its header bytes at zero, which drops them.
+    pub catalog: Extent
 }
 
 pub fn Base.empty() -> Base {
     let none = Extent { at: 0, len: 0, crc: 0 }
-    Base { gen: 0, dir: none, shapes: none, next_seq: 1, live: FILE_START, end: FILE_START }
+    Base { gen: 0, dir: none, shapes: none, next_seq: 1, live: FILE_START, end: FILE_START, catalog: none }
 }
 
 pub fn Base.push(b: Base, mut out: std.bytes.Bytes) {
@@ -42,17 +44,20 @@ pub fn Base.push(b: Base, mut out: std.bytes.Bytes) {
     out.push_u64_le(b.next_seq)
     out.push_u64_le(b.live)
     out.push_u64_le(b.end)
+    out.push_u64_le(b.catalog.at)
+    out.push_u32_le(b.catalog.len.to_u32())
+    out.push_u32_le(b.catalog.crc)
     out.resize(start + HEADER_LEN - 4, 0)
     out.push_u32_le(std.hash.crc32c(out.view_range(start, out.len())))
 }
 
-priv fn push_extent(mut out: std.bytes.Bytes, x: Extent) {
+pub fn push_extent(mut out: std.bytes.Bytes, x: Extent) {
     out.push_u64_le(x.at)
     out.push_u64_le(x.len)
     out.push_u32_le(x.crc)
 }
 
-priv fn read_extent(f: [u8], at: u64) -> Extent {
+pub fn read_extent(f: [u8], at: u64) -> Extent {
     Extent { at: std.bytes.load_u64_le(f, at), len: std.bytes.load_u64_le(f, at + 8), crc: std.bytes.load_u32_le(f, at + 16) }
 }
 
@@ -67,6 +72,7 @@ priv fn read_header(f: [u8], at: u64) -> Option<Base> {
         next_seq: std.bytes.load_u64_le(f, at + 56),
         live: std.bytes.load_u64_le(f, at + 64),
         end: std.bytes.load_u64_le(f, at + 72),
+        catalog: Extent { at: std.bytes.load_u64_le(f, at + 80), len: std.bytes.load_u32_le(f, at + 88).to_u64(), crc: std.bytes.load_u32_le(f, at + 92) },
     }
     if b.end > f.len() { return .None }
     .Some(b)

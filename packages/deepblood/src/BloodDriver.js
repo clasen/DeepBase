@@ -1,7 +1,7 @@
 import { DeepBaseDriver, evaluateQuery } from 'deepbase';
 import fs from 'node:fs';
 import * as pathModule from 'node:path';
-import { withBusyRetry } from './busy.js';
+import { isBusyError, withBusyRetry } from './busy.js';
 import { Decoder, encodeKey } from './codec.js';
 import { BLOOD_CONFIG, resolveBloodConfig } from './config.js';
 import { native } from './native.js';
@@ -37,7 +37,7 @@ function readOwn(value, path) {
 }
 
 export class BloodDriver extends DeepBaseDriver {
-  constructor({ name, path, durability, busyTimeoutMs, busyRetry, ...opts } = {}) {
+  constructor({ name, path, durability, busyTimeoutMs, busyRetry, autoIndex, ...opts } = {}) {
     super(opts);
     this._supportsRootReplacement = true;
 
@@ -45,13 +45,14 @@ export class BloodDriver extends DeepBaseDriver {
       throw new TypeError('BloodDriver requires an absolute "path" option.');
     }
 
-    const config = resolveBloodConfig({ durability, busyTimeoutMs, busyRetry });
+    const config = resolveBloodConfig({ durability, busyTimeoutMs, busyRetry, autoIndex });
     this.name = name || 'default';
     this.path = pathModule.resolve(path);
     this.fileName = pathModule.join(this.path, `${this.name}.dblood`);
     this.durability = config.durability;
     this.busyTimeoutMs = config.busyTimeoutMs;
     this.busyRetry = config.busyRetry;
+    this.autoIndex = config.autoIndex;
 
     this._handle = null;
     this._buffer = null;
@@ -60,6 +61,7 @@ export class BloodDriver extends DeepBaseDriver {
     this._connectPromise = null;
     this._pendingWrites = [];
     this._drainingWrites = false;
+    this._indexing = false;
   }
 
   _openSync() {
@@ -73,7 +75,7 @@ export class BloodDriver extends DeepBaseDriver {
   }
 
   _openHandle(fileName) {
-    const { log, reclaimBytes, readBuffer, durabilityLevels } = BLOOD_CONFIG;
+    const { log, reclaimBytes, index, readBuffer, durabilityLevels } = BLOOD_CONFIG;
     return native.open(
       fileName,
       this.busyTimeoutMs,
@@ -82,6 +84,9 @@ export class BloodDriver extends DeepBaseDriver {
       reclaimBytes,
       log.reservedBytes,
       readBuffer.initialBytes,
+      index.minRecords,
+      index.afterScans,
+      this.autoIndex ? index.maxPerCollection : 0,
     );
   }
 
@@ -333,10 +338,25 @@ export class BloodDriver extends DeepBaseDriver {
       const records = new Array(decoder.varint());
       for (let i = 0; i < records.length; i++) records[i] = { id: decoder.value(), value: decoder.value() };
       this._releaseBuffer();
+      if (native.wish(this._handle)) this._buildIndex();
       return records;
     } catch (error) {
       throw this._afterError(error);
     }
+  }
+
+  /** Build the index that recent scans call for. Reads go on meanwhile, and writes wait. */
+  _buildIndex() {
+    if (this._indexing) return;
+    this._indexing = true;
+    this._runExclusive(async () => {
+      if (this._connected) await native.buildIndex(this._handle);
+    }).catch(error => {
+      // No caller waits for this. A busy database gets its index once more scans call for it.
+      if (!isBusyError(error)) process.emitWarning(`deepblood could not build an index: ${error.message}`, { code: error.code });
+    }).finally(() => {
+      this._indexing = false;
+    });
   }
 
   async set(...args) {

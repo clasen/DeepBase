@@ -256,7 +256,7 @@ const hasAny = await db.query('users').where('age', '>', 100).any(); // false
 
 Steps run in chain order; without `orderBy()` records are ordered by key ascending, so pagination is stable. Comparisons are strict (no type coercion) and a missing field never matches, not even `null`. A missing path gives an empty collection; a path that does not hold an object rejects with an error naming the path. Arrays are out of scope for v1, and `query()` without a path queries the root object.
 
-Most drivers read the stored value and filter it in memory, so v1 makes no promise about native filtering or field indexes. `deepblood` runs `where()`, `orderBy()`, `skip()` and `take()` inside its engine, without indexes. Another convenience: `deepbase-sqlite` answers a chain that starts with `skip()`/`take()` (including `first()` and `any()`) from its key index and rebuilds only the records it keeps. See [`deepbase` package docs](packages/core/README.md#querying-with-query) for the per-driver cost. The encryption plugin rejects `query()`.
+Most drivers read the stored value and filter it in memory, so v1 makes no promise about native filtering or field indexes. `deepblood` runs `where()`, `orderBy()`, `skip()` and `take()` inside its engine, and [builds indexes](packages/deepblood/README.md#automatic-indexes) by itself for the fields that `where()` searches by. Another convenience: `deepbase-sqlite` answers a chain that starts with `skip()`/`take()` (including `first()` and `any()`) from its key index and rebuilds only the records it keeps. See [`deepbase` package docs](packages/core/README.md#querying-with-query) for the per-driver cost. The encryption plugin rejects `query()`.
 
 ### Optional Data Schema
 

@@ -49,6 +49,7 @@ new DeepBlood({
     baseDelayMs: 25,           // Exponential backoff base
     maxDelayMs: 250,           // Backoff cap
   },
+  autoIndex: true,             // Index the fields that queries search by
   nidAlphabet: 'ABC...',       // Alphabet for generated ids
   nidLength: 10,               // Length of generated ids
 });
@@ -75,17 +76,39 @@ const db = new DeepBase([new BloodDriver({ path }), otherDriver]);
 
 `where()`, `orderBy()`, `skip()` and `take()` run inside the engine, which reads
 the fields it compares straight from the stored bytes and only builds the
-records that remain. There are no indexes: a `where()` still visits every
-record of the collection. The chain runs in JavaScript from the first
+records that remain. The chain runs in JavaScript from the first
 `select()` on, and entirely when only JavaScript can give the exact result,
 such as `orderBy()` over a field that mixes numbers and strings.
+
+### Automatic indexes
+
+A `where()` visits every record of the collection until its field has an index.
+deepblood builds one by itself, in the file, after about 16 queries that read
+10,000 records or more to keep a small part of them. Reads go on meanwhile, and
+writes wait: 0.13 s with 1,000,000 records. Results never depend on whether
+there is an index.
+
+| `where('id', '=', x)` | Visiting every record | With an index |
+|---|---:|---:|
+| 100,000 records | 3.5 ms | 0.006 ms |
+| 1,000,000 records | 33 ms | 0.007 ms |
+
+- Indexes serve `=`, `in`, `>`, `>=`, `<` and `<=`, on fields of any depth, in
+  the `where()` steps that open the chain. `!=` and `orderBy()` do not use them.
+- `set()` costs the same with indexes. They catch up when the log is folded into
+  the file, and until then a query also looks through the log, which takes up to
+  0.5 ms.
+- Each one adds to the file: 28% for a numeric field in records of eight fields.
+- A collection has four at most. One whose upkeep outweighs its use is dropped.
+- With `autoIndex: false` none is built, and `vacuum()` removes those the file
+  has.
 
 ## Concurrency
 
 Several processes on one machine can use the same file. Readers never wait for
 a writer. Writers take turns, and one that cannot get the lock rejects with
 code `DEEPBLOOD_BUSY` once its retries run out. The file must be on a local
-disk.
+disk, and every process has to run the same version of deepblood.
 
 Writes issued together share a transaction, up to 1,000 at a time, and a write
 that throws rejects alone:
@@ -146,7 +169,8 @@ group itself among its siblings. The entries inside keep their order.
 Against `deepbase-sqlite`, both with the `balanced` guarantee, over collections
 of 100,000 and 1,000,000 records of eight fields. Medians of 15 and 5 runs, each
 in its own process, on an Apple M4 Max with Node.js 22.23
-(`npm run bench:blood`). Disk is blocks in use.
+(`npm run bench:blood`). Disk is blocks in use. Queries run a few times per
+process, so none of them has an [index](#automatic-indexes).
 
 | Measure | sqlite, 100k | deepblood, 100k | sqlite, 1M | deepblood, 1M |
 |---|---:|---:|---:|---:|

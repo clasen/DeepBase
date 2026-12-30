@@ -26,7 +26,7 @@ priv struct Gap {
 }
 
 /// Writes the pieces of a new tree into space the current one does not use.
-priv struct Builder {
+pub struct Builder {
     fd: view std.os.Fd
     path: str
     gaps: Vec<Gap>
@@ -52,32 +52,39 @@ priv struct Builder {
 
 priv fn round_up(n: u64) -> u64 { (n + ALIGN - 1) / ALIGN * ALIGN }
 
-/// Space taken by the pieces of `b`, in file order.
-priv fn used_space(b: Base, f: [u8]) -> Vec<Gap> {
+/// Space taken by the pieces of the current tree and its indexes, in file order.
+priv fn Db.used_space(db: Db, f: [u8]) -> Vec<Gap> {
     let used: Vec<Gap> = []
-    for i in 0..b.leaves(f) {
-        let x = b.leaf_extent(f, i)
-        used.push(Gap { at: x.at, len: round_up(x.len) })
-    }
-    if b.dir.len > 0 { used.push(Gap { at: b.dir.at, len: round_up(b.dir.len) }) }
-    if b.shapes.len > 0 { used.push(Gap { at: b.shapes.at, len: round_up(b.shapes.len) }) }
+    push_used(mut used, db.base.shapes)
+    push_used(mut used, db.base.catalog)
+    push_tree_space(mut used, db.base, f)
+    for x in db.indexes { push_tree_space(mut used, x.tree(db.base), f) }
     used.sort_unstable_by { x, y => x.at.cmp(y.at) }
     used
 }
 
+priv fn push_used(mut used: Vec<Gap>, x: Extent) {
+    if x.len > 0 { used.push(Gap { at: x.at, len: round_up(x.len) }) }
+}
+
+priv fn push_tree_space(mut used: Vec<Gap>, b: Base, f: [u8]) {
+    push_used(mut used, b.dir)
+    for i in 0..b.leaves(f) { push_used(mut used, b.leaf_extent(f, i)) }
+}
+
 /// Whether two pieces of the tree claim the same bytes.
-pub fn Base.overlaps(b: Base, f: [u8]) -> bool {
+pub fn Db.overlaps(db: Db, f: [u8]) -> bool {
     let at: u64 = 0
-    for u in used_space(b, f) {
+    for u in db.used_space(f) {
         if u.at < at { return true }
         at = u.at + u.len
     }
     false
 }
 
-/// Free space between the pieces of `b`, in file order; the last gap has no end.
-priv fn free_gaps(b: Base, f: [u8]) -> Vec<Gap> {
-    let used = used_space(b, f)
+/// Free space between the pieces in use, in file order; the last gap has no end.
+priv fn Db.free_gaps(db: Db, f: [u8]) -> Vec<Gap> {
+    let used = db.used_space(f)
     let gaps: Vec<Gap> = []
     let at = FILE_START
     for u in used {
@@ -175,7 +182,7 @@ priv fn Builder.cut(mut w: Builder, f: [u8], wal: [u8], n: u64) needs { std.sys.
 @inline
 priv fn row_bytes(f: [u8], wal: [u8], r: Row) -> [u8] from { f, wal } { if r.src is .Log { wal } else { f } }
 
-priv fn Builder.push(mut w: Builder, f: [u8], wal: [u8], r: Row) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Builder.push(mut w: Builder, f: [u8], wal: [u8], r: Row) needs { std.sys.Fs } fails { std.sys.IoError } {
     w.rows.push(r)
     w.weight += r.weight()
     if w.weight >= LEAF_TARGET * 2 && w.rows.len() > 1 { w.cut(f, wal, w.count_to(LEAF_TARGET))? }
@@ -197,12 +204,75 @@ priv fn Builder.finish(mut w: Builder, f: [u8], wal: [u8]) needs { std.sys.Fs } 
     if w.rows.len() > 0 { w.cut(f, wal, w.rows.len())? }
 }
 
+/// Finishes the tree and writes its directory. The next row starts another tree.
+pub fn Builder.end_tree(mut w: Builder, f: [u8], wal: [u8]) -> Extent needs { std.sys.Fs } fails { std.sys.IoError } {
+    w.finish(f, wal)?
+    let leaves = w.dir_ends.len()
+    w.last.clear()
+    w.kept_at = NONE
+    if leaves == 0 { return Extent { at: 0, len: 0, crc: 0 } }
+    let blob = std.bytes.Bytes.new()
+    blob.push_u32_le(leaves.to_u32())
+    let items = 4 + (leaves + 1) * 4
+    blob.push_u32_le(items.to_u32())
+    for i in 0..leaves { blob.push_u32_le(items.to_u32() + w.dir_ends[i]) }
+    blob.push_bytes(w.dir)
+    w.dir.clear()
+    w.dir_ends.clear()
+    w.write(blob)?
+}
+
+/// Keeps a piece where it is.
+priv fn Builder.keep(mut w: Builder, x: Extent) {
+    w.live += round_up(x.len)
+    w.end = std.num.max(w.end, x.at + round_up(x.len))
+}
+
+/// Merges the committed log into the tree at `db.base`, through `w`, and returns the new directory.
+/// `.None` on meeting a damaged leaf.
+pub fn Db.fold(db: Db, f: [u8], wal: [u8], how: Rewrite, mut w: Builder) -> Option<Extent> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let old = db.base
+    let n = old.leaves(f)
+    let m = db.mem.first()
+    for i in 0..n {
+        let to = if i + 1 < n { db.mem.seek(db.log, wal, old.separator(f, i + 1)).0 } else { db.mem.end() }
+        let next = if i + 1 < n { Option<view [u8]>.Some(old.separator(f, i + 1)) } else { Option<view [u8]>.None }
+        let leftover = w.weight > 0 && w.weight < LEAF_TARGET / 2
+        let touched = how is .All || leftover || !m.is(to) || db.mem.cuts_touch(db.log, wal, old.separator(f, i), next)
+        if touched {
+            if !old.intact(f, old.leaf_extent(f, i)) { return .None }
+            let l = old.leaf(f, i)
+            let c = db.between(f, wal, BasePos { leaf: i, row: 0 }, BasePos { leaf: i, row: l.n }, m, to)
+            while c.next(db, f, wal) is .Some(r) { w.push(f, wal, r)? }
+        } else {
+            w.finish(f, wal)?
+            let x = old.leaf_extent(f, i)
+            if how is .Past(cutoff) && x.at >= cutoff && w.can_lower(x.at, x.len) {
+                if !old.intact(f, x) { return .None }
+                x = w.write(f[x.at..x.at + x.len])?
+            } else {
+                w.keep(x)
+            }
+            w.list(x, old.separator(f, i))
+            w.kept_at = old.leaf_extent(f, i).at
+        }
+        m = to
+    }
+    if n == 0 {
+        let none = BasePos { leaf: 0, row: 0 }
+        let c = db.between(f, wal, none, none, m, db.mem.end())
+        while c.next(db, f, wal) is .Some(r) { w.push(f, wal, r)? }
+    }
+    .Some(w.end_tree(f, wal)?)
+}
+
 /// Merges the committed log into a new tree and points the file at it. The log bytes stay valid
 /// until every reader of the old tree is gone; the host then calls `reset_log`. Returns false, with
 /// the old tree in place, on meeting a damaged leaf: a copy would hide the damage under a new checksum.
-pub fn Db.checkpoint(mut db: Db, f: [u8], wal: [u8], fd: std.os.Fd, path: str, how: Rewrite, sync: Durability) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+/// `credit` holds, by slot, the records the indexes spared since the last checkpoint.
+pub fn Db.checkpoint(mut db: Db, f: [u8], wal: [u8], fd: std.os.Fd, path: str, how: Rewrite, sync: Durability, credit: Vec<u64>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let old = db.base
-    let gaps = free_gaps(old, f)
+    let gaps = db.free_gaps(f)
     let gap_leaves: u64 = 1
     while gap_leaves < gaps.len() { gap_leaves *= 2 }
     let longest: Vec<u64> = Vec.filled(gap_leaves * 2, 0)
@@ -219,40 +289,9 @@ pub fn Db.checkpoint(mut db: Db, f: [u8], wal: [u8], fd: std.os.Fd, path: str, h
         last: std.bytes.Bytes.new(), kept_at: NONE, first: std.bytes.Bytes.new(), leaf: std.bytes.Bytes.new(),
         live: FILE_START, end: FILE_START,
     }
-    let n = old.leaves(f)
-    let m = db.mem.first()
-    for i in 0..n {
-        let to = if i + 1 < n { db.mem.seek(db.log, wal, old.separator(f, i + 1)).0 } else { db.mem.end() }
-        let next = if i + 1 < n { Option<view [u8]>.Some(old.separator(f, i + 1)) } else { Option<view [u8]>.None }
-        let leftover = w.weight > 0 && w.weight < LEAF_TARGET / 2
-        let touched = how is .All || leftover || !m.is(to) || db.mem.cuts_touch(db.log, wal, old.separator(f, i), next)
-        if touched {
-            if !old.intact(f, old.leaf_extent(f, i)) { return false }
-            let l = old.leaf(f, i)
-            let c = db.between(f, wal, BasePos { leaf: i, row: 0 }, BasePos { leaf: i, row: l.n }, m, to)
-            while c.next(db, f, wal) is .Some(r) { w.push(f, wal, r)? }
-        } else {
-            w.finish(f, wal)?
-            let x = old.leaf_extent(f, i)
-            if how is .Past(cutoff) && x.at >= cutoff && w.can_lower(x.at, x.len) {
-                if !old.intact(f, x) { return false }
-                x = w.write(f[x.at..x.at + x.len])?
-            } else {
-                w.live += round_up(x.len)
-                w.end = std.num.max(w.end, x.at + round_up(x.len))
-            }
-            w.list(x, old.separator(f, i))
-            w.kept_at = old.leaf_extent(f, i).at
-        }
-        m = to
-    }
-    if n == 0 {
-        let none = BasePos { leaf: 0, row: 0 }
-        let c = db.between(f, wal, none, none, m, db.mem.end())
-        while c.next(db, f, wal) is .Some(r) { w.push(f, wal, r)? }
-    }
-    w.finish(f, wal)?
-    let b = Base { gen: old.gen + 1, dir: old.dir, shapes: old.shapes, next_seq: db.next_seq, live: 0, end: 0 }
+    let .Some(dir) = db.fold(f, wal, how, mut w)? else { return false }
+    let .Some(indexes) = db.fold_indexes(f, wal, how, credit, mut w)? else { return false }
+    let b = Base { gen: old.gen + 1, dir, shapes: old.shapes, next_seq: db.next_seq, live: 0, end: 0, catalog: Extent { at: 0, len: 0, crc: 0 } }
     let s = db.enc.shapes
     let stored = if old.shapes.len == 0 { 0 } else { std.bytes.load_u32_le(f, old.shapes.at).to_u64() }
     let blob = std.bytes.Bytes.new()
@@ -262,17 +301,13 @@ pub fn Db.checkpoint(mut db: Db, f: [u8], wal: [u8], fd: std.os.Fd, path: str, h
         blob.push_bytes(s.defs)
         b.shapes = w.write(blob)?
     } else if old.shapes.len > 0 {
-        w.live += round_up(old.shapes.len)
-        w.end = std.num.max(w.end, old.shapes.at + round_up(old.shapes.len))
+        w.keep(old.shapes)
     }
-    let leaves = w.dir_ends.len()
-    blob.clear()
-    blob.push_u32_le(leaves.to_u32())
-    let items = 4 + (leaves + 1) * 4
-    blob.push_u32_le(items.to_u32())
-    for i in 0..leaves { blob.push_u32_le(items.to_u32() + w.dir_ends[i]) }
-    blob.push_bytes(w.dir)
-    b.dir = if leaves == 0 { Extent { at: 0, len: 0, crc: 0 } } else { w.write(blob)? }
+    if indexes.len() > 0 {
+        blob.clear()
+        push_catalog(mut blob, indexes)
+        b.catalog = w.write(blob)?
+    }
     w.flush()?
     b.live = w.live
     b.end = w.end
@@ -283,6 +318,7 @@ pub fn Db.checkpoint(mut db: Db, f: [u8], wal: [u8], fd: std.os.Fd, path: str, h
     let _ = std.sys.Fs.write_at(fd, header_slot(b.gen), blob)?
     if !(sync is .Fast) { std.sys.Fs.sync(fd, if sync is .Safe { .Stable } else { .Ordered })? }
     db.base = b
+    db.indexes = move indexes
     db.mem = Mem.new()
     db.log.tail = LOG_START
     true

@@ -1,3 +1,4 @@
+import assert from 'node:assert';
 import { native } from '../src/native.js';
 import { BloodDriver } from '../src/BloodDriver.js';
 
@@ -14,6 +15,8 @@ const driver = new BloodDriver({
   busyTimeoutMs: options.busyTimeoutMs,
   busyRetry: options.busyRetry,
 });
+
+const where = (field, value) => [{ type: 'where', field: [field], operator: '=', value }];
 
 const tasks = {
   async inc() {
@@ -55,6 +58,29 @@ const tasks = {
       process.send({ type: 'committed', value: i });
       await driver.checkpoint();
     }
+  },
+
+  // Moves its own records from one value to the next, and finds them by that value each time.
+  async 'indexed-moves'() {
+    const { workerId, ids, from } = options;
+    for (let i = from; ; i += 1) {
+      const id = `${workerId}-${i % ids}`;
+      const code = `${workerId}:${i}`;
+      const before = driver.query(['records'], where('code', `${workerId}:${i - ids}`));
+      assert.deepStrictEqual((await before).map(record => record.id), i - ids >= from ? [id] : []);
+      await driver.set('records', id, { code, turn: i });
+      const after = await driver.query(['records'], where('code', code));
+      assert.deepStrictEqual(after, [{ id, value: { code, turn: i } }]);
+      process.send({ type: 'committed', value: i });
+      if (i % 20 === 0) await wait(0);
+    }
+  },
+
+  // Leaves the process while the index is being built.
+  async 'exit-indexing'() {
+    while (!driver._indexing) await driver.query(['records'], where('code', 'none'));
+    await wait(options.delayMs);
+    process.exit(0);
   },
 
   // Reads until told to stop; every pair has to come from one transaction.

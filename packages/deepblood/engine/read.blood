@@ -37,7 +37,7 @@ pub fn Db.get(db: Db, f: [u8], wal: [u8], key: [u8], mut out: std.bytes.Bytes) {
     out.push_byte(FOUND_NONE)
 }
 
-priv fn Db.collect(db: Db, f: [u8], wal: [u8], key: [u8]) -> Vec<Row> {
+pub fn Db.collect(db: Db, f: [u8], wal: [u8], key: [u8]) -> Vec<Row> {
     let rows: Vec<Row> = []
     let c = db.below(f, wal, key)
     while c.next(db, f, wal) is .Some(r) { rows.push(r) }

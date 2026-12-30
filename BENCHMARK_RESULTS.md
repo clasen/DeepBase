@@ -62,8 +62,9 @@ or smaller deepblood is; below 1.0x, `deepbase-sqlite` wins.
 Reading the results:
 
 - Queries gain the most because deepblood filters and sorts inside its engine,
-  while `deepbase-sqlite` builds every record of the collection first. Neither
-  has field indexes.
+  while `deepbase-sqlite` builds every record of the collection first. These
+  runs predate the [automatic indexes](packages/deepblood/README.md#automatic-indexes)
+  of deepblood, and query too few times for one to be built.
 - "First 1,000" includes the start of the process, about 5 ms in which the runtime
   still interprets both drivers. "Sustained" is the speed after 50,000 more reads,
   which is what a server sees. On Linux they gain 1.33x and 3.16x.

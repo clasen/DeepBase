@@ -22,6 +22,12 @@ export interface BloodDriverOptions extends DeepBaseDriverOptions {
     durability?: BloodDurability;
     busyTimeoutMs?: number;
     busyRetry?: BloodBusyRetryOptions;
+    /**
+     * Builds an index for a field once queries have scanned a collection for it
+     * often enough. Defaults to `true`. With `false`, `vacuum()` removes the
+     * indexes the file has.
+     */
+    autoIndex?: boolean;
 }
 
 export class BloodDriver extends DeepBaseDriver {
@@ -33,6 +39,7 @@ export class BloodDriver extends DeepBaseDriver {
     durability: BloodDurability;
     busyTimeoutMs: number;
     busyRetry: Required<BloodBusyRetryOptions>;
+    autoIndex: boolean;
 
     /** Synchronous `get()`. Connects on first use. */
     getSync(...path: Array<string | number>): any;

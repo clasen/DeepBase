@@ -179,7 +179,7 @@ describe('BloodDriver multi-process safety', function () {
     fs.unlinkSync(`${first.fileName}-shm`);
 
     const second = new BloodDriver({ name, path: testDataPath });
-    await assert.rejects(second.get('key'), /-shm was removed while the database is open/);
+    await assert.rejects(second.get('key'), /-shm was removed, or another version of deepblood has the database open/);
     await first.disconnect();
     assert.strictEqual(await second.get('key'), 1);
     await second.disconnect();

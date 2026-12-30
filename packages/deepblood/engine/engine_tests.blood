@@ -130,7 +130,7 @@ fn Rig.checkpoint(mut r: Rig, how: Rewrite) -> bool needs { std.sys.Fs } fails {
     let before = r.db.base
     let fd = std.sys.Fs.open("db", .ReadWriteCreate)?
     defer std.sys.Fs.close_quiet(move fd)
-    assert r.db.checkpoint(r.file, r.wal, fd, "db", how, .Balanced)?
+    assert r.db.checkpoint(r.file, r.wal, fd, "db", how, .Balanced, [])?
     let old_wal = std.mem.take(mut r.wal)
     r.file = std.sys.Fs.read("db")?
     // Until the log is reset, a crash that lost the new header still finds the old tree and log whole.
@@ -234,7 +234,7 @@ test "many rows survive repeated checkpoints without the file growing past twice
             r.db.committed()
             let fd = std.sys.Fs.open("db", .ReadWriteCreate)?
             defer std.sys.Fs.close_quiet(move fd)
-            assert r.db.checkpoint(r.file, r.wal, fd, "db", .Touched, .Balanced)?
+            assert r.db.checkpoint(r.file, r.wal, fd, "db", .Touched, .Balanced, [])?
             r.file = std.sys.Fs.read("db")?
             r.wal.clear()
             push_log_header(mut r.wal, r.db.base.gen)
