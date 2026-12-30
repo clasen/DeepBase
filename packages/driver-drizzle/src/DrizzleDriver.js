@@ -287,6 +287,10 @@ export class DrizzleDriver extends DeepBaseDriver {
     return this.drizzle.transaction((tx) => {
       const currentValue = this._getSyncFrom(tx, keys);
       const newValue = func(currentValue);
+      if (keys.length === 0) {
+        this._replaceRoot(tx, this._flattenObject(newValue));
+        return keys;
+      }
       const key = this._pathToKey(keys);
       const jsonValue = JSON.stringify(newValue);
       this._setRows(tx, key, jsonValue, keys);
@@ -547,20 +551,22 @@ export class DrizzleDriver extends DeepBaseDriver {
 
   async _setRootObject(obj) {
     const entries = this._flattenObject(obj);
-    const t = this.table;
-    this.drizzle.transaction((tx) => {
-      tx.delete(t).run();
-      for (const [key, value] of entries) {
-        this._setRow(tx, key, JSON.stringify(value));
-      }
-    });
+    this.drizzle.transaction((tx) => this._replaceRoot(tx, entries));
+  }
+
+  /** @param {any} d */
+  _replaceRoot(d, entries) {
+    d.delete(this.table).run();
+    for (const [key, value] of entries) {
+      this._setRow(d, key, JSON.stringify(value));
+    }
   }
 
   /** @param {any} d */
   _buildObjectFromChildren(d, parentKey, childRange) {
     const rows = this._selectChildren(d, childRange);
     const result = {};
-    const parentPathLen = parentKey ? this._keyToPath(parentKey).length : 0;
+    const parentPathLen = this._keyToPath(parentKey).length;
 
     for (const row of rows) {
       const fullPath = this._keyToPath(row.key);

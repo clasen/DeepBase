@@ -29,10 +29,7 @@ function randomValue(random, depth = 0) {
 
 function randomPath(random, min) {
   // A few names over a few levels, so writes often land above and below each other.
-  const path = Array.from({ length: min + random(3) }, () => NAMES[random(random(2) ? 3 : NAMES.length)]);
-  // SqliteDriver cannot tell a top-level "" from the root.
-  if (path[0] === '') path[0] = 'a';
-  return path;
+  return Array.from({ length: min + random(3) }, () => NAMES[random(random(2) ? 3 : NAMES.length)]);
 }
 
 function snapshot(value) {

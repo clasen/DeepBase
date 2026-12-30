@@ -159,13 +159,9 @@ await db.connect();
 await db.migrate(0, 1);
 ```
 
-Two behaviors differ:
-
-- `get('')` returns what is stored under the empty key, while `deepbase-sqlite`
-  returns the whole database.
-- A record keeps its place when a field is added to it, as in `deepbase-json`.
-  `deepbase-sqlite` moves it to the end, which changes what `first()`, `last()`,
-  `shift()` and `pop()` find.
+One behavior differs: a record keeps its place when a field is added to it, as in
+`deepbase-json`. `deepbase-sqlite` moves it to the end, which changes what
+`first()`, `last()`, `shift()` and `pop()` find.
 
 Removing the oldest entry of a group of more than about 250 can still move the
 group itself among its siblings. The entries inside keep their order.

@@ -105,10 +105,10 @@ export class DeepBaseDriver {
     return k.length;
   }
   
-  _flattenObject(obj, prefix = '', entries = []) {
+  _flattenObject(obj, prefix = null, entries = []) {
     for (const [key, value] of Object.entries(obj)) {
       const escaped = this._escapeDots(key);
-      const fullKey = prefix ? `${prefix}.${escaped}` : escaped;
+      const fullKey = prefix === null ? escaped : `${prefix}.${escaped}`;
       if (value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length) {
         this._flattenObject(value, fullKey, entries);
       } else {
@@ -182,10 +182,7 @@ export class DeepBaseDriver {
       }
     }
     
-    if (current || parts.length > 0) {
-      parts.push(this._unescapeDots(current));
-    }
-    
+    parts.push(this._unescapeDots(current));
     return parts;
   }
 }

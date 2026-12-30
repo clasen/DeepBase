@@ -399,10 +399,7 @@ export class SqliteDriver extends DeepBaseDriver {
     if (args.length === 1) {
       const entries = this._flattenObject(args[0]);
       return this._runWrite(() => {
-        this.db.exec('DELETE FROM deepbase');
-        for (const [entryKey, entryValue] of entries) {
-          this.setStmt.run(entryKey, JSON.stringify(entryValue));
-        }
+        this._replaceRoot(entries);
         return [];
       });
     }
@@ -415,6 +412,13 @@ export class SqliteDriver extends DeepBaseDriver {
       this._setRows(key, jsonValue, keys);
       return keys;
     });
+  }
+
+  _replaceRoot(entries) {
+    this.db.exec('DELETE FROM deepbase');
+    for (const [key, value] of entries) {
+      this.setStmt.run(key, JSON.stringify(value));
+    }
   }
 
   _setRows(key, jsonValue, keys) {
@@ -464,7 +468,8 @@ export class SqliteDriver extends DeepBaseDriver {
     const keys = args;
     return this._runWrite(() => {
       const newValue = func(this._getSync(keys));
-      this._setRows(this._pathToKey(keys), JSON.stringify(newValue), keys);
+      if (keys.length === 0) this._replaceRoot(this._flattenObject(newValue));
+      else this._setRows(this._pathToKey(keys), JSON.stringify(newValue), keys);
       return keys;
     });
   }
@@ -527,7 +532,7 @@ export class SqliteDriver extends DeepBaseDriver {
   _buildObjectFromChildren(parentKey, childRange) {
     const rows = this.getChildrenStmt.all(...childRange);
     const result = {};
-    const parentPathLen = parentKey ? this._keyToPath(parentKey).length : 0;
+    const parentPathLen = this._keyToPath(parentKey).length;
 
     for (const row of rows) {
       const fullPath = this._keyToPath(row.key);

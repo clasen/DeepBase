@@ -367,9 +367,7 @@ export class BloodDriver extends DeepBaseDriver {
     if (args.length === 1) {
       const rows = this._toRows(args[0]);
       return this._runWrite(() => {
-        native.clear(this._handle);
-        this._opChanged = true;
-        this._putRows(rows);
+        this._replaceRoot(rows);
         return [];
       });
     }
@@ -397,6 +395,12 @@ export class BloodDriver extends DeepBaseDriver {
       }
       this._opChanged = true;
     });
+  }
+
+  _replaceRoot(rows) {
+    native.clear(this._handle);
+    this._opChanged = true;
+    this._putRows(rows);
   }
 
   _put(path, key, json) {
@@ -468,7 +472,9 @@ export class BloodDriver extends DeepBaseDriver {
     const func = args.pop();
     const key = encodeKey(args);
     return this._runWrite(() => {
-      this._put(args, key, toJson(func(this._getSync(args))));
+      const value = func(this._getSync(args));
+      if (args.length === 0) this._replaceRoot(this._toRows(value));
+      else this._put(args, key, toJson(value));
       return args;
     });
   }

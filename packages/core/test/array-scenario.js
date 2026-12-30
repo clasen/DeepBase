@@ -35,6 +35,38 @@ export const storedRowScenarios = [
       assert.notStrictEqual(await db.get('item'), 'old');
     },
   },
+  {
+    title: 'keeps the empty key apart from the root',
+    async run(db) {
+      await db.set('a', 1);
+      assert.strictEqual(await db.get(''), null);
+      await db.set('', 5);
+      assert.strictEqual(await db.get(''), 5);
+      assert.deepStrictEqual(await db.get(), { a: 1, '': 5 });
+
+      await db.set('', { x: 1, '': { y: 2 } });
+      await db.set('', 'x', 3);
+      assert.deepStrictEqual(await db.get(''), { x: 3, '': { y: 2 } });
+      assert.deepStrictEqual(await db.keys(''), ['x', '']);
+      assert.deepStrictEqual(await db.get(), { a: 1, '': { x: 3, '': { y: 2 } } });
+
+      const root = { x: 1, '': { x: 2 }, b: { '': 3 } };
+      await db.set(root);
+      assert.deepStrictEqual(await db.get(), root);
+      await db.del('');
+      assert.deepStrictEqual(await db.get(), { x: 1, b: { '': 3 } });
+    },
+  },
+  {
+    title: 'updates the root when upd() gets no path',
+    async run(db) {
+      await db.set({ a: 1, group: { b: 2 } });
+      await db.upd(({ a, group }) => ({ a: a + 1, group: { ...group, c: 3 } }));
+      assert.deepStrictEqual(await db.get(), { a: 2, group: { b: 2, c: 3 } });
+      assert.strictEqual(await db.get('group', 'c'), 3);
+      assert.strictEqual(await db.get(''), null);
+    },
+  },
 ];
 
 /**
