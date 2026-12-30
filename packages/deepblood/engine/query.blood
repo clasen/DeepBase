@@ -13,6 +13,9 @@ const WHERE_GT: u64 = 2
 const WHERE_GE: u64 = 3
 const WHERE_LT: u64 = 4
 
+/// A sorted query with filters gives up on an index after one part in this many of what a scan costs.
+const GAMBLE: u64 = 8
+
 /// Only JavaScript can evaluate the query with the exact result.
 @derive(Copy, Eq)
 pub enum QueryError { Unsupported }
@@ -49,6 +52,8 @@ priv struct Work {
     found: Vec<Record>
 }
 
+priv fn new_work() -> Work { Work { built: std.bytes.Bytes.new(), ids: std.bytes.Bytes.new(), found: [] } }
+
 /// Appends how many records of the object at `key` pass `steps`, then the id and value of each.
 /// Records are read in id order, the order `Object.keys(x).sort()` gives.
 pub fn Db.query(db: Db, f: [u8], wal: [u8], key: [u8], steps: [u8], mut lesson: Lesson, mut out: std.bytes.Bytes) fails { ValueError, QueryError } {
@@ -59,9 +64,8 @@ pub fn Db.query(db: Db, f: [u8], wal: [u8], key: [u8], steps: [u8], mut lesson: 
     // Steps before the first sort run while the rows are read.
     let streamed: u64 = 0
     while streamed < plan.len() && plan[streamed].kind != STEP_ORDER { streamed += 1 }
-    let w = Work { built: std.bytes.Bytes.new(), ids: std.bytes.Bytes.new(), found: [] }
-    let sink = Sink { streamed, best: NONE, kind: .Missing, bar: Option<Record>.None, read: 0, spread: 0, passed: Vec.filled(streamed, 0) }
-    if streamed < plan.len() { sink.best = best_count(plan, streamed + 1) }
+    let w = new_work()
+    let sink = new_sink(streamed, if streamed < plan.len() { best_count(plan, streamed + 1) } else { NONE })
 
     if key.len() > 0 && db.lookup(f, wal, key) is .Some(r) {
         db.query_value(f, wal, q, mut plan, mut sink, mut w, r.src, r.v_at)?
@@ -79,13 +83,8 @@ pub fn Db.query(db: Db, f: [u8], wal: [u8], key: [u8], steps: [u8], mut lesson: 
             from = to
         }
         db.query_value(f, wal, q, mut plan, mut sink, mut w, found.0.src, at)?
-    } else if db.route(f, key, plan, q) is .Some(route) {
-        lesson.slot = db.indexes[route.index].slot
-        lesson.saved = route.spares
-        db.query_index(f, wal, key, route, q, mut plan, mut sink, mut w)?
     } else {
-        db.query_rows(f, wal, key, q, mut plan, mut sink, mut w)?
-        db.review(key, q, plan, sink, mut lesson)
+        db.query_records(f, wal, key, q, mut plan, mut sink, mut w, mut lesson)?
     }
 
     for i in streamed..plan.len() { db.run_step(f, wal, q, mut plan, i, mut w)? }
@@ -95,6 +94,26 @@ pub fn Db.query(db: Db, f: [u8], wal: [u8], key: [u8], steps: [u8], mut lesson: 
         let d = db.record_bytes(f, wal, w.built, r)
         out.push_bytes(d[r.at..skip_value(db.enc.shapes, d, r.at)])
     }
+}
+
+/// Reads a collection with rows of its own in the way that takes least.
+priv fn Db.query_records(db: Db, f: [u8], wal: [u8], key: [u8], q: [u8], mut plan: Vec<Step>, mut sink: Sink, mut w: Work, mut lesson: Lesson) fails { QueryError } {
+    if db.indexes.len() > 0 {
+        let c = db.base_range(f, key)
+        let all = db.base.count(f, c.0, c.1)
+        let route = db.route(f, key, all, plan, q)
+        let cost = if route is .Some(r) { r.hits * db.policy.fetch_cost } else { all }
+        if db.query_sorted(f, wal, key, cost, q, mut plan, mut sink, mut w, mut lesson)? { return }
+        w = new_work()
+        sink = new_sink(sink.streamed, sink.best)
+        if route is .Some(r) {
+            lesson.slot = db.indexes[r.index].slot
+            lesson.saved = all - cost
+            return db.query_index(f, wal, key, r, q, mut plan, mut sink, mut w)?
+        }
+    }
+    db.query_rows(f, wal, key, q, mut plan, mut sink, mut w)?
+    db.review(key, q, plan, sink, mut lesson)
 }
 
 priv fn read_steps(q: [u8]) -> Vec<Step> {
@@ -151,6 +170,10 @@ priv struct Sink {
     spread: u64
     /// Records that each streamed `where` step let through.
     passed: Vec<u64>
+}
+
+priv fn new_sink(streamed: u64, best: u64) -> Sink {
+    Sink { streamed, best, kind: .Missing, bar: Option<Record>.None, read: 0, spread: 0, passed: Vec.filled(streamed, 0) }
 }
 
 @inline
@@ -293,8 +316,6 @@ priv struct Route {
     index: u64
     ranges: Vec<(BasePos, BasePos)>
     hits: u64
-    /// Records a scan would read, less what this route costs.
-    spares: u64
 }
 
 /// The leading `where` steps, which all have to hold.
@@ -316,8 +337,8 @@ priv fn Step.names(step: Step) -> Vec<Vec<u8>> {
     names
 }
 
-/// The cheapest route for a query, or `.None` when a scan is not slower.
-priv fn Db.route(db: Db, f: [u8], key: [u8], plan: Vec<Step>, q: [u8]) -> Option<Route> {
+/// The cheapest route for a query, or `.None` when a scan of `all` records is not slower.
+priv fn Db.route(db: Db, f: [u8], key: [u8], all: u64, plan: Vec<Step>, q: [u8]) -> Option<Route> {
     let best = Option<Route>.None
     let hits = NONE
     for i in 0..db.indexes.len() {
@@ -327,51 +348,46 @@ priv fn Db.route(db: Db, f: [u8], key: [u8], plan: Vec<Step>, q: [u8]) -> Option
             best = .Some(move r)
         }
     }
-    if hits == NONE { return .None }
-    let c = db.base_range(f, key)
-    let all = db.base.count(f, c.0, c.1)
-    if hits * db.policy.fetch_cost >= all { return .None }
-    if best is .Some(r) {
-        return .Some(Route { index: r.index, ranges: r.ranges.clone(), hits, spares: all - hits * db.policy.fetch_cost })
-    }
-    .None
+    if hits == NONE || hits * db.policy.fetch_cost >= all { .None } else { best }
 }
 
 /// The route through one index, when a leading step compares its field.
 priv fn Db.follow_index(db: Db, f: [u8], index: u64, plan: Vec<Step>, q: [u8]) -> Option<Route> {
     let x = db.indexes[index]
-    let points: Vec<Vec<u8>> = []
+    let t = x.tree(db.base)
+    let r = Route { index, ranges: [], hits: 0 }
+    r.add(t, f, [KIND_ASIDE], [KIND_ASIDE + 1])
+    for i in 0..leading(plan) {
+        if plan[i].number != WHERE_ANY || !same_path(plan[i].names(), x.path) { continue }
+        for v in plan[i].values {
+            let k = std.bytes.Bytes.new()
+            push_value_key(mut k, q, v)
+            r.add(t, f, k, next_prefix(k))
+        }
+        return .Some(move r)
+    }
+    let .Some(b) = bounds(plan, x.path, q) else { return .None }
+    if std.bytes.cmp(b.0, b.1) is .Less { r.add(t, f, b.0, b.1) }
+    .Some(move r)
+}
+
+/// The index keys, from the first to before the second, of the values that pass every leading
+/// comparison of the field at `path`. `.None` when there is no such step.
+priv fn bounds(plan: Vec<Step>, path: Vec<Vec<u8>>, q: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let lo: Vec<u8> = []
     let hi: Vec<u8> = []
-    let found = false
     for i in 0..leading(plan) {
-        if !indexable(plan[i], q) || !same_path(plan[i].names(), x.path) { continue }
-        if plan[i].number == WHERE_ANY {
-            for v in plan[i].values {
-                let k = std.bytes.Bytes.new()
-                let _ = push_scalar_key(mut k, q, v)
-                points.push(k.view_of().to_vec())
-            }
-            found = true
-            lo.clear()
-            break
-        }
+        if plan[i].number == WHERE_ANY || !indexable(plan[i], q) || !same_path(plan[i].names(), path) { continue }
         let k = std.bytes.Bytes.new()
-        let _ = push_scalar_key(mut k, q, plan[i].values[0])
+        push_value_key(mut k, q, plan[i].values[0])
         let kind: Vec<u8> = [k.byte(0)]
         let from = if plan[i].number == WHERE_GT { next_prefix(k) } else if plan[i].number == WHERE_GE { k.view_of().to_vec() } else { kind.clone() }
         let to = if plan[i].number == WHERE_GT || plan[i].number == WHERE_GE { next_prefix(kind) } else if plan[i].number == WHERE_LT { k.view_of().to_vec() } else { next_prefix(k) }
-        if !found || std.bytes.cmp(from, lo) is .Greater { lo = move from }
-        if !found || std.bytes.cmp(to, hi) is .Less { hi = move to }
-        found = true
+        let first = lo.len() == 0
+        if first || std.bytes.cmp(from, lo) is .Greater { lo = move from }
+        if first || std.bytes.cmp(to, hi) is .Less { hi = move to }
     }
-    if !found { return .None }
-    let t = x.tree(db.base)
-    let r = Route { index, ranges: [], hits: 0, spares: 0 }
-    r.add(t, f, [KIND_ASIDE], [KIND_ASIDE + 1])
-    for p in points { r.add(t, f, p, next_prefix(p)) }
-    if lo.len() > 0 && std.bytes.cmp(lo, hi) is .Less { r.add(t, f, lo, hi) }
-    .Some(move r)
+    if lo.len() == 0 { .None } else { .Some((move lo, move hi)) }
 }
 
 priv fn Route.add(mut r: Route, t: Base, f: [u8], from: [u8], to: [u8]) {
@@ -381,24 +397,30 @@ priv fn Route.add(mut r: Route, t: Base, f: [u8], from: [u8], to: [u8]) {
     r.ranges.push((a, b))
 }
 
+priv fn BasePos.before(a: BasePos, b: BasePos) -> bool { a.leaf < b.leaf || a.leaf == b.leaf && a.row < b.row }
+
+/// Collects the ids of the index rows in a range.
+priv fn push_range_ids(t: Base, f: [u8], range: (BasePos, BasePos), mut ids: Ids) {
+    let k = std.bytes.Bytes.with_capacity(64)
+    let p = range.0
+    let to = range.1
+    while p.before(to) {
+        let l = t.leaf(f, p.leaf)
+        let end = if p.leaf == to.leaf { to.row } else { l.n }
+        for i in p.row..end {
+            k.clear()
+            l.row(f, i).push_key(f, 0, mut k)
+            ids.push(k.view_range(index_id_at(k), k.len()))
+        }
+        p = BasePos { leaf: p.leaf + 1, row: 0 }
+    }
+}
+
 /// Offers the records a route leads to, and those of the log, in id order.
 priv fn Db.query_index(db: Db, f: [u8], wal: [u8], key: [u8], route: Route, q: [u8], mut plan: Vec<Step>, mut sink: Sink, mut w: Work) fails { QueryError } {
     let ids = Ids.new()
-    let k = std.bytes.Bytes.with_capacity(64)
     let t = db.indexes[route.index].tree(db.base)
-    for (from, to) in route.ranges {
-        let p = from
-        while p.leaf < to.leaf || p.leaf == to.leaf && p.row < to.row {
-            let l = t.leaf(f, p.leaf)
-            let end = if p.leaf == to.leaf { to.row } else { l.n }
-            for i in p.row..end {
-                k.clear()
-                l.row(f, i).push_key(f, 0, mut k)
-                ids.push(k.view_range(index_id_at(k), k.len()))
-            }
-            p = BasePos { leaf: p.leaf + 1, row: 0 }
-        }
-    }
+    for range in route.ranges { push_range_ids(t, f, range, mut ids) }
     // A row that replaced its record shows by itself whether the record passes.
     let first = leading(plan)
     let (m, end) = db.log_range(wal, key)
@@ -411,68 +433,268 @@ priv fn Db.query_index(db: Db, f: [u8], wal: [u8], key: [u8], route: Route, q: [
             wanted = db.log.op(wal, at).kind == OP_PUT
             if wanted {
                 let r = db.log.row(wal, at)
-                let d = db.bytes(f, wal, r.src)
-                for i in 0..first {
-                    if !matches(db.enc.shapes, d, r.v_at, mut plan[i], q)? {
-                        wanted = false
-                        break
-                    }
-                }
+                wanted = db.passes(f, wal, q, mut plan, first, r)?
             }
         }
         if wanted { ids.push(own[key.len()..id_end - 1]) }
         m = db.mem.after(m)
     }
     ids.settle()
-    k.clear()
+    let k = std.bytes.Bytes.with_capacity(64)
     k.push_bytes(key)
     for i in 0..ids.len() {
         k.truncate(key.len())
-        k.push_bytes(ids.at(i))
-        k.push_byte(0)
-        let rec = new_record(.File, false, 0, sink.read)
-        sink.read += 1
-        let kept = w.found.len()
-        if db.lookup(f, wal, k) is .Some(r) {
-            rec.src = r.src
-            rec.at = r.v_at
-        } else {
-            let rows = db.collect(f, wal, k)
-            if rows.len() == 0 { continue }
-            rows.sort_unstable_by { a, b => a.seq.cmp(b.seq) }
-            rec.built = true
-            rec.at = w.built.len()
-            db.assemble(f, wal, k.len(), rows, mut w.built)
-        }
-        if !db.offer(f, wal, q, mut plan, mut sink, mut w, rec, ids.at(i))? { return }
-        if rec.built && w.found.len() == kept { w.built.truncate(rec.at) }
+        if !db.offer_id(f, wal, mut k, q, mut plan, mut sink, mut w, ids.at(i))? { return }
     }
+}
+
+/// Whether the record in row `r` passes the first `n` steps, all of them `where`.
+priv fn Db.passes(db: Db, f: [u8], wal: [u8], q: [u8], mut plan: Vec<Step>, n: u64, r: Row) -> bool fails { QueryError } {
+    let d = db.bytes(f, wal, r.src)
+    for i in 0..n {
+        if !matches(db.enc.shapes, d, r.v_at, mut plan[i], q)? { return false }
+    }
+    true
+}
+
+/// Offers the record `id`, if there is one, of the collection whose key is in `k`. Returns whether
+/// more can follow.
+priv fn Db.offer_id(db: Db, f: [u8], wal: [u8], mut k: std.bytes.Bytes, q: [u8], mut plan: Vec<Step>, mut sink: Sink, mut w: Work, id: [u8]) -> bool fails { QueryError } {
+    k.push_bytes(id)
+    k.push_byte(0)
+    let rec = new_record(.File, false, 0, sink.read)
+    sink.read += 1
+    let kept = w.found.len()
+    if db.lookup(f, wal, k) is .Some(r) {
+        rec.src = r.src
+        rec.at = r.v_at
+    } else {
+        let rows = db.collect(f, wal, k)
+        if rows.len() == 0 { return true }
+        rows.sort_unstable_by { a, b => a.seq.cmp(b.seq) }
+        rec.built = true
+        rec.at = w.built.len()
+        db.assemble(f, wal, k.len(), rows, mut w.built)
+    }
+    let more = db.offer(f, wal, q, mut plan, mut sink, mut w, rec, id)?
+    if rec.built && w.found.len() == kept { w.built.truncate(rec.at) }
+    more
+}
+
+// --- sorting with an index ---
+
+/// Rows a query reads from the index of the field it sorts by.
+priv struct Tour {
+    /// Records that passed, and rows read.
+    passed: u64
+    read: u64
+    /// Rows to read before a scan is the better bet.
+    limit: u64
+}
+
+/// Finds the first records of a sorted query by reading the index of its field in order. `rival` is
+/// what the next best way costs, in records read by a scan. Returns whether it worked: it does not when
+/// too few records pass the `where` steps, or when the field holds values of several types, whose order
+/// only JavaScript knows.
+priv fn Db.query_sorted(db: Db, f: [u8], wal: [u8], key: [u8], rival: u64, q: [u8], mut plan: Vec<Step>, mut sink: Sink, mut w: Work, mut lesson: Lesson) -> bool fails { QueryError } {
+    let first = sink.streamed
+    let cost = db.policy.fetch_cost
+    if first == plan.len() || leading(plan) != first || sink.best == 0 || sink.best >= NONE / 4 || sink.best * cost > rival { return false }
+    let path = plan[first].names()
+    let index: u64 = 0
+    while index < db.indexes.len() && !(db.indexes[index].covers(key, path) && db.indexes[index].whole && !db.indexes[index].fresh) { index += 1 }
+    if index == db.indexes.len() { return false }
+    let t = db.indexes[index].tree(db.base)
+    let odd = (t.seek(f, [KIND_ASIDE]), t.seek(f, [KIND_ASIDE + 1]))
+    let odd_n = t.count(f, odd.0, odd.1)
+    if (sink.best + odd_n) * cost > rival { return false }
+
+    let kind: KeyKind = .Missing
+    let values = odd
+    let limits = bounds(plan, path, q)
+    if limits is .Some(b) {
+        if !(std.bytes.cmp(b.0, b.1) is .Less) { return false }
+        kind = if b.0[0] == KIND_NUMBER { .Number } else { .Text }
+        values = (t.seek(f, b.0), t.seek(f, b.1))
+    } else {
+        let numbers = t.seek(f, [KIND_NUMBER])
+        let strings = t.seek(f, [KIND_STRING])
+        let missing = t.seek(f, [KIND_MISSING])
+        let nested = t.seek(f, [KIND_NESTED])
+        if t.seek(f, [KIND_FALSE]).before(numbers) || nested.before(t.seek(f, [KIND_NESTED + 1])) { return false }
+        if numbers.before(strings) && strings.before(missing) { return false }
+        if numbers.before(strings) { kind = .Number } else if strings.before(missing) { kind = .Text }
+        values = (numbers, missing)
+    }
+
+    db.offer_changed(f, wal, key, t, odd, q, mut plan, mut sink, mut w)?
+    if !(sink.kind is .Missing) && !(kind is .Missing) && sink.kind != kind { return false }
+
+    let best = sink.best
+    let tour = Tour { passed: 0, read: 0, limit: if cost == 0 { NONE } else { best * 2 + rival / (cost * GAMBLE) } }
+    let desc = plan[first].number == 1
+    let empty = [(t.seek(f, [KIND_NULL]), t.seek(f, [KIND_FALSE])), (t.seek(f, [KIND_MISSING]), t.seek(f, [KIND_NESTED]))]
+    if desc && limits.is_none() {
+        // Null and missing tie, so either range can hold the first ids.
+        for range in empty {
+            if !db.tour(f, wal, key, t, range.0, range.1, best, q, mut plan, mut w, mut tour)? { return false }
+        }
+    }
+    if desc {
+        let name = std.bytes.Bytes.with_capacity(64)
+        let end = values.1
+        while tour.passed < best && values.0.before(end) {
+            // Records with one value come in id order, so go back to the first that has it.
+            let last = if end.row > 0 { BasePos { leaf: end.leaf, row: end.row - 1 } } else { BasePos { leaf: end.leaf - 1, row: t.leaf(f, end.leaf - 1).n - 1 } }
+            name.clear()
+            t.leaf(f, last.leaf).row(f, last.row).push_key(f, 0, mut name)
+            let from = t.seek(f, name.view_range(0, index_id_at(name)))
+            if !db.tour(f, wal, key, t, from, end, best - tour.passed, q, mut plan, mut w, mut tour)? { return false }
+            end = from
+        }
+    } else {
+        if !db.tour(f, wal, key, t, values.0, values.1, best, q, mut plan, mut w, mut tour)? { return false }
+        if tour.passed < best && limits.is_none() {
+            let left = best - tour.passed
+            for range in empty {
+                if !db.tour(f, wal, key, t, range.0, range.1, left, q, mut plan, mut w, mut tour)? { return false }
+            }
+        }
+    }
+    // The sort that follows leaves ties as it finds them: in id order.
+    let ids = w.ids.view_of()
+    w.found.sort_unstable_by { a, b => std.bytes.cmp(ids[a.id_at..a.id_end], ids[b.id_at..b.id_end]) }
+    lesson.slot = db.indexes[index].slot
+    lesson.saved = if tour.read * cost < rival { rival - tour.read * cost } else { 0 }
+    true
+}
+
+/// Offers, in id order, the records that the log touches and those an index sets aside.
+priv fn Db.offer_changed(db: Db, f: [u8], wal: [u8], key: [u8], t: Base, aside: (BasePos, BasePos), q: [u8], mut plan: Vec<Step>, mut sink: Sink, mut w: Work) fails { QueryError } {
+    let ids = Ids.new()
+    push_range_ids(t, f, aside, mut ids)
+    let (from, end) = db.log_range(wal, key)
+    let m = from
+    while !m.is(end) {
+        let own = db.log.key(wal, db.mem.at(m))
+        let id_end = segment_end(own, key.len())
+        if id_end < own.len() { ids.push(own[key.len()..id_end - 1]) }
+        m = db.mem.after(m)
+    }
+    ids.settle()
+    let k = std.bytes.Bytes.with_capacity(64)
+    k.push_bytes(key)
+    let i: u64 = 0
+    m = from
+    while !m.is(end) {
+        let at = db.mem.at(m)
+        let own = db.log.key(wal, at)
+        m = db.mem.after(m)
+        if segment_end(own, key.len()) < own.len() || db.log.op(wal, at).kind == OP_DEL { continue }
+        let id = own[key.len()..own.len() - 1]
+        while i < ids.len() && std.bytes.cmp(ids.at(i), id) is .Less {
+            k.truncate(key.len())
+            let _ = db.offer_id(f, wal, mut k, q, mut plan, mut sink, mut w, ids.at(i))?
+            i += 1
+        }
+        if i < ids.len() && std.bytes.eq(ids.at(i), id) { i += 1 }
+        let r = db.log.row(wal, at)
+        let rec = new_record(r.src, false, r.v_at, sink.read)
+        sink.read += 1
+        let _ = db.offer(f, wal, q, mut plan, mut sink, mut w, rec, id)?
+    }
+    while i < ids.len() {
+        k.truncate(key.len())
+        let _ = db.offer_id(f, wal, mut k, q, mut plan, mut sink, mut w, ids.at(i))?
+        i += 1
+    }
+}
+
+/// Finds the records of a range of index rows, in its order, until `need` of them pass. The log's are
+/// not among them. Returns false past the limit of the tour.
+priv fn Db.tour(db: Db, f: [u8], wal: [u8], key: [u8], t: Base, from: BasePos, to: BasePos, need: u64, q: [u8], mut plan: Vec<Step>, mut w: Work, mut tour: Tour) -> bool fails { QueryError } {
+    let first = leading(plan)
+    let left = need
+    let k = std.bytes.Bytes.with_capacity(64)
+    let name = std.bytes.Bytes.with_capacity(64)
+    let p = from
+    while left > 0 && p.before(to) {
+        let l = t.leaf(f, p.leaf)
+        let end = if p.leaf == to.leaf { to.row } else { l.n }
+        let row = p.row
+        while left > 0 && row < end {
+            if tour.read == tour.limit { return false }
+            tour.read += 1
+            name.clear()
+            l.row(f, row).push_key(f, 0, mut name)
+            row += 1
+            let id = name.view_range(index_id_at(name), name.len())
+            k.clear()
+            k.push_bytes(key)
+            k.push_bytes(id)
+            k.push_byte(0)
+            let .Some(r) = db.lookup(f, wal, k) else { continue }
+            if !(r.src is .File) || !db.passes(f, wal, q, mut plan, first, r)? { continue }
+            let rec = new_record(.File, false, r.v_at, 0)
+            rec.id_at = w.ids.len()
+            w.ids.push_bytes(id)
+            rec.id_end = w.ids.len()
+            w.found.push(rec)
+            tour.passed += 1
+            left -= 1
+        }
+        p = BasePos { leaf: p.leaf + 1, row: 0 }
+    }
+    true
 }
 
 /// Notes in `lesson` which index would have spared the scan that just ended, if any.
 priv fn Db.review(db: Db, key: [u8], q: [u8], plan: Vec<Step>, sink: Sink, mut lesson: Lesson) {
     if db.policy.per_collection == 0 || sink.read < db.policy.min_records || !db.has_room(key) { return }
+    // The part of the records that the query would read through each index.
     let best = 1.0
-    for i in 0..leading(plan) {
+    let n = leading(plan)
+    for i in 0..n {
         if !indexable(plan[i], q) { continue }
         let path = plan[i].names()
         // Steps over one field narrow the same index.
         let share = 1.0
-        for k in 0..leading(plan) {
+        for k in 0..n {
             let seen = if k == 0 { sink.read } else { sink.passed[k - 1] }
             if seen > 0 && indexable(plan[k], q) && same_path(plan[k].names(), path) {
                 share *= (sink.passed[k] + 1).to_f64() / seen.to_f64()
             }
         }
-        if share >= best { continue }
-        let known = false
-        for x in db.indexes { known = known || x.covers(key, path) }
-        if known { continue }
-        best = share
-        lesson.path = move path
+        if share < best && !db.has_index(key, path, false) {
+            best = share
+            lesson.path = move path
+        }
+    }
+    if n == sink.streamed && n < plan.len() && sink.best > 0 && sink.best < NONE / 4 && (sink.kind is .Number || sink.kind is .Text) {
+        let path = plan[n].names()
+        let passed = if n == 0 { sink.read } else { sink.passed[n - 1] }
+        let share = sink.best.to_f64() / passed.to_f64()
+        // The records that other fields turn away may not be spread evenly.
+        for i in 0..n {
+            if plan[i].number <= WHERE_NONE || !same_path(plan[i].names(), path) {
+                share *= GAMBLE.to_f64()
+                break
+            }
+        }
+        if share < best && !db.has_index(key, path, true) {
+            best = share
+            lesson.path = move path
+        }
     }
     // Worth it only when the index would take less than half the time.
     if (best * sink.read.to_f64() + sink.spread.to_f64()) * (db.policy.fetch_cost * 2).to_f64() < sink.read.to_f64() { lesson.waste = sink.read }
+}
+
+priv fn Db.has_index(db: Db, key: [u8], path: Vec<Vec<u8>>, whole: bool) -> bool {
+    for x in db.indexes {
+        if x.covers(key, path) && (x.whole || !whole) { return true }
+    }
+    false
 }
 
 /// Runs a step over the records found.

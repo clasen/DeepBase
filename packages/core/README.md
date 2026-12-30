@@ -284,7 +284,7 @@ Except in `deepblood`, the driver reads the value from its own storage and `eval
 | --- | --- |
 | `deepbase-json` | the object at the path from the JSON file (refreshed from disk first in `multiProcess` mode) |
 | `deepbase-sqlite` | the `key`/`value`/`seq` rows that build the object at the path; a chain that starts with `skip()`/`take()` is answered from the key index, so only the kept records are rebuilt |
-| `deepblood` | only the fields that `where()` and `orderBy()` compare, inside the engine, and then the records that remain; large collections get [indexes](https://github.com/clasen/DeepBase/tree/main/packages/deepblood#automatic-indexes) for the fields that `where()` searches by, built automatically; steps from the first `select()` on, and comparisons only JavaScript can resolve, run in memory |
+| `deepblood` | only the fields that `where()` and `orderBy()` compare, inside the engine, and then the records that remain; large collections get [indexes](https://github.com/clasen/DeepBase/tree/main/packages/deepblood#automatic-indexes) for the fields that `where()` searches by and `orderBy().take()` sorts by, built automatically; steps from the first `select()` on, and comparisons only JavaScript can resolve, run in memory |
 | `deepbase-drizzle` | the `key`/`value`/`seq` rows that build the object at the path |
 | `deepbase-mongodb` | the document stored under the first path segment, navigating the remaining segments |
 | `deepbase-redis` | the Redis key that holds the path root (`SCAN` + `GET` per key when querying the root) |

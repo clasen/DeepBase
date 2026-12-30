@@ -82,22 +82,28 @@ such as `orderBy()` over a field that mixes numbers and strings.
 
 ### Automatic indexes
 
-A `where()` visits every record of the collection until its field has an index.
-deepblood builds one by itself, in the file, after about 16 queries that read
-10,000 records or more to keep a small part of them. Reads go on meanwhile, and
+A `where()`, or an `orderBy()` that a `take()` follows, visits every record of
+the collection until its field has an index. deepblood builds one by itself, in
+the file, after about 16 queries that read 10,000 records or more to keep a
+small part of them. Reads go on meanwhile, and
 writes wait: 0.13 s with 1,000,000 records. Results never depend on whether
 there is an index.
 
-| `where('id', '=', x)` | Visiting every record | With an index |
-|---|---:|---:|
-| 100,000 records | 3.5 ms | 0.006 ms |
-| 1,000,000 records | 33 ms | 0.007 ms |
+| Query | Records | Visiting every record | With an index |
+|---|---:|---:|---:|
+| `where('id', '=', x)` | 100,000 | 3.5 ms | 0.006 ms |
+| | 1,000,000 | 33 ms | 0.007 ms |
+| `orderBy('score', 'desc').take(10)` | 100,000 | 4.4 ms | 0.012 ms |
+| | 1,000,000 | 42 ms | 0.009 ms |
 
 - Indexes serve `=`, `in`, `>`, `>=`, `<` and `<=`, on fields of any depth, in
-  the `where()` steps that open the chain. `!=` and `orderBy()` do not use them.
+  the `where()` steps that open the chain. `!=` does not use them.
+- They also serve the first `orderBy()` when `take()` comes next, or `skip()`
+  and then `take()`. With `where()` steps on other fields, that helps unless
+  very few records pass them. A field that mixes types is sorted without one.
 - `set()` costs the same with indexes. They catch up when the log is folded into
   the file, and until then a query also looks through the log, which takes up to
-  0.5 ms.
+  0.5 ms, or 1.7 ms when it sorts.
 - Each one adds to the file: 28% for a numeric field in records of eight fields.
 - A collection has four at most. One whose upkeep outweighs its use is dropped.
 - With `autoIndex: false` none is built, and `vacuum()` removes those the file

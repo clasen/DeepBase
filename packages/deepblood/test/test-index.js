@@ -15,6 +15,8 @@ const { minRecords, afterScans, maxPerCollection } = BLOOD_CONFIG.index;
 const RECORDS = minRecords + 2000;
 
 const where = (field, operator, value) => ({ type: 'where', field: [field].flat(), operator, value });
+const orderBy = (field, direction = 'asc') => ({ type: 'orderBy', field: [field].flat(), direction });
+const take = count => ({ type: 'take', count });
 const indexCount = driver => native.stats(driver._handle)[4];
 const settled = driver => driver._runExclusive(async () => {});
 
@@ -27,10 +29,10 @@ async function fill(driver, count, record) {
 }
 
 // Queries until the driver decides to build an index, and waits for it.
-async function scanUntilIndexed(driver, step) {
+async function scanUntilIndexed(driver, ...steps) {
   const before = indexCount(driver);
   for (let i = 0; i < afterScans * 2 && indexCount(driver) === before; i += 1) {
-    await driver.query(['records'], [step]);
+    await driver.query(['records'], steps);
     await settled(driver);
   }
   assert.strictEqual(indexCount(driver), before + 1);
@@ -83,6 +85,32 @@ describe('BloodDriver automatic indexes', function () {
     await driver.disconnect();
   });
 
+  it('indexes the field that sorted queries take the first records by', async function () {
+    const driver = new BloodDriver({ path: testDataPath });
+    await fill(driver, RECORDS, i => ({ code: i, half: i % 2 }));
+    await driver.checkpoint();
+    // Sorting everything gains nothing from an index.
+    for (let i = 0; i < afterScans * 2; i += 1) await driver.query(['records'], [orderBy('code')]);
+    await settled(driver);
+    assert.strictEqual(indexCount(driver), 0);
+
+    await scanUntilIndexed(driver, orderBy('code', 'desc'), take(2));
+    const last = [RECORDS - 1, RECORDS - 2].map(i => ({ id: `r${i}`, value: { code: i, half: i % 2 } }));
+    assert.deepStrictEqual(await driver.query(['records'], [orderBy('code', 'desc'), take(2)]), last);
+    assert.deepStrictEqual(await driver.query(['records'], [where('half', '=', 1), orderBy('code', 'desc'), take(1)]), last.slice(0, 1));
+
+    // Records without the field come first when the order is descending, and the log counts at once.
+    await driver.set('records', 'r5', { half: 1 });
+    await driver.set('records', 'r6', { code: -1, half: 0 });
+    const ids = async (...steps) => (await driver.query(['records'], steps)).map(record => record.id);
+    for (const folded of [false, true]) {
+      assert.deepStrictEqual(await ids(orderBy('code', 'desc'), take(2)), ['r5', `r${RECORDS - 1}`], `folded: ${folded}`);
+      assert.deepStrictEqual(await ids(orderBy('code'), take(3)), ['r6', 'r0', 'r1'], `folded: ${folded}`);
+      await driver.checkpoint();
+    }
+    await driver.disconnect();
+  });
+
   it('stops at the limit of indexes per collection', async function () {
     const driver = new BloodDriver({ path: testDataPath });
     const fields = Array.from({ length: maxPerCollection + 1 }, (_, i) => `f${i}`);
@@ -113,7 +141,7 @@ describe('BloodDriver automatic indexes', function () {
   });
 
   it('gives what evaluateQuery() gives, while the collection changes', async function () {
-    const FIELDS = ['number', 'text', 'mixed', ['nested', 'code']];
+    const FIELDS = ['rank', 'number', 'mixed', ['nested', 'code'], 'text'];
     const OPERATORS = ['=', '=', '=', 'in', '>', '>=', '<', '<='];
     const ODD = [null, true, false, 0, -0, -1.5, 5e-324, 1e21, '', 'a', 'ñ', '🩸', '\ud800', '\uffff', 'a\u0000', 'a\u0001'];
 
@@ -121,6 +149,8 @@ describe('BloodDriver automatic indexes', function () {
       const random = createRandom(seed);
       const pick = list => list[random(list.length)];
       const values = {
+        // Of one type but for a short while, and with many ties.
+        rank: () => (odd && random(300) === 0 ? pick(['a', true]) : random(400)),
         number: () => (random(3000) - 1500) / 4,
         text: () => `${pick(['', 'a', 'ñ', '🩸'])}${random(3000)}`,
         mixed: () => (random(3) ? random(3000) : pick(ODD)),
@@ -129,9 +159,11 @@ describe('BloodDriver automatic indexes', function () {
       const valueOf = field => values[Array.isArray(field) ? field[0] : field]();
       // A scan that meets an array on the way to the field is left to JavaScript, which asks for no index.
       let arrays = false;
+      let odd = false;
       const record = () => {
         if (random(200) === 0) return pick([5, 'text', null, {}, ...(arrays ? [[], [{ number: 1 }]] : [])]);
         const made = {};
+        if (random(100)) made.rank = random(100) ? values.rank() : null;
         for (const field of ['number', 'text', 'mixed']) if (random(20)) made[field] = random(200) ? values[field]() : pick([[], [1], {}, { a: 1 }]);
         if (random(20)) made.nested = random(100) ? { code: values.nested() } : pick([null, 7, ...(arrays ? [[1]] : [])]);
         return made;
@@ -140,10 +172,14 @@ describe('BloodDriver automatic indexes', function () {
       const driver = new BloodDriver({ name: `seed-${seed}`, path: testDataPath, durability: 'fast' });
       await fill(driver, RECORDS, record);
       await driver.checkpoint();
-      for (const field of FIELDS) await scanUntilIndexed(driver, where(field, '=', 7));
+      for (const field of FIELDS.slice(0, maxPerCollection)) await scanUntilIndexed(driver, where(field, '=', 7));
       arrays = true;
 
       for (let round = 0; round < 12; round += 1) {
+        odd = round === 5;
+        if (round === 7) {
+          for (const { id } of evaluateQuery(await driver.get('records'), [where('rank', 'in', ['a', true])])) driver.del('records', id);
+        }
         for (let i = random(400); i > 0; i -= 1) {
           const id = `r${random(RECORDS + 500)}`;
           switch (random(6)) {
@@ -160,13 +196,14 @@ describe('BloodDriver automatic indexes', function () {
 
         const stored = await driver.get('records');
         for (let i = 0; i < 20; i += 1) {
-          const steps = Array.from({ length: 1 + random(2) }, () => {
+          const steps = Array.from({ length: random(3) }, () => {
             const field = pick(FIELDS);
             const operator = pick(OPERATORS);
             return where(field, operator, operator === 'in' ? [valueOf(field), pick(ODD), valueOf(field)] : random(6) ? valueOf(field) : pick(ODD));
           });
-          if (random(3) === 0) steps.push({ type: 'orderBy', field: ['number'], direction: pick(['asc', 'desc']) });
-          if (random(3) === 0) steps.push({ type: 'take', count: random(20) });
+          if (random(2)) steps.push(orderBy(random(2) ? 'rank' : pick(FIELDS), pick(['asc', 'desc'])));
+          if (random(4) === 0) steps.push({ type: 'skip', count: random(40) });
+          if (steps.length === 0 || random(4)) steps.push(take(random(20)));
           assert.strictEqual(
             JSON.stringify(await driver.query(['records'], steps)),
             JSON.stringify(evaluateQuery(stored, steps)),

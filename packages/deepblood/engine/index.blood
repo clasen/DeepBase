@@ -1,7 +1,7 @@
 namespace deepblood
 
 /// An index is a tree like the main one whose row keys are a field's value followed by the id of the
-/// record that holds it, and whose rows have no value. It describes the main file alone and changes
+/// record that holds it, and whose rows have no value. Every record has one row. It describes the main file alone and changes
 /// only in a checkpoint. What the log changed since then is found by reading the log.
 pub struct Index {
     /// The indexed collection and the field, as the encoded names that lead to it.
@@ -14,6 +14,8 @@ pub struct Index {
     pub debt: u64
     /// Asked for, but not built.
     pub fresh: bool
+    /// False for the indexes of version 4.3.0, which leave out the records without a value to compare.
+    pub whole: bool
 }
 
 /// A field that queries keep scanning a collection for.
@@ -51,18 +53,24 @@ pub const FETCH_COST: u64 = 16
 /// Records a scan reads in the time a checkpoint takes to change one index row.
 const UPKEEP_COST: u64 = 24
 const MAX_WISHES: u64 = 16
+/// Ends a list of whole indexes.
+const CATALOG_WHOLE: u8 = 1
 
 // First byte of an index key. Values of one kind sort like JavaScript compares them.
 /// The record has no single row, or an array is in the way of the field: queries read it themselves.
 pub const KIND_ASIDE: u8 = 0
-const KIND_NULL: u8 = 1
-const KIND_FALSE: u8 = 2
+pub const KIND_NULL: u8 = 1
+pub const KIND_FALSE: u8 = 2
 const KIND_TRUE: u8 = 3
-const KIND_NUMBER: u8 = 4
-const KIND_STRING: u8 = 5
+pub const KIND_NUMBER: u8 = 4
+pub const KIND_STRING: u8 = 5
+/// The record has no such field.
+pub const KIND_MISSING: u8 = 6
+/// The value is an array or an object.
+pub const KIND_NESTED: u8 = 7
 
-/// Appends the index key of the scalar at `at`. Returns whether there is one.
-pub fn push_scalar_key(mut out: std.bytes.Bytes, d: [u8], at: u64) -> bool {
+/// Appends the start that the index keys of every record with the value at `at` share.
+pub fn push_value_key(mut out: std.bytes.Bytes, d: [u8], at: u64) {
     let t = d[at]
     if is_number(t) {
         let bits = std.f64.to_bits(number_at(d, at))
@@ -79,9 +87,8 @@ pub fn push_scalar_key(mut out: std.bytes.Bytes, d: [u8], at: u64) -> bool {
     } else if t == TAG_TRUE {
         out.push_byte(KIND_TRUE)
     } else {
-        return false
+        out.push_byte(KIND_NESTED)
     }
-    true
 }
 
 /// Where the record id starts in an index key.
@@ -155,6 +162,7 @@ pub fn push_catalog(mut out: std.bytes.Bytes, indexes: Vec<Index>) {
         push_varint(mut out, x.slot)
         push_varint(mut out, x.debt)
     }
+    out.push_byte(CATALOG_WHOLE)
 }
 
 pub fn read_catalog(f: [u8], x: Extent) -> Vec<Index> {
@@ -166,8 +174,11 @@ pub fn read_catalog(f: [u8], x: Extent) -> Vec<Index> {
         let (key, path, end) = read_place(f, at)
         let slot = varint_at(f, end + 20)
         let debt = varint_at(f, slot.at)
-        found.push(Index { key, path, dir: read_extent(f, end), slot: slot.v, debt: debt.v, fresh: false })
+        found.push(Index { key, path, dir: read_extent(f, end), slot: slot.v, debt: debt.v, fresh: false, whole: false })
         at = debt.at
+    }
+    if at < x.at + x.len && f[at] == CATALOG_WHOLE {
+        for i in 0..found.len() { found[i].whole = true }
     }
     found
 }
@@ -217,13 +228,17 @@ pub fn Db.has_room(db: Db, key: [u8]) -> bool {
 /// Adds the index a wish describes, for the next checkpoint to build. Returns whether it is new.
 pub fn Db.ask(mut db: Db, wish: [u8]) -> bool {
     let (key, path, _) = read_place(wish, 0)
+    for i in 0..db.indexes.len() {
+        if db.indexes[i].covers(key, path) {
+            if db.indexes[i].whole { return false }
+            db.indexes[i].fresh = true
+            return true
+        }
+    }
     if !db.has_room(key) { return false }
     let slot: u64 = 0
-    for x in db.indexes {
-        if x.covers(key, path) { return false }
-    }
     while db.slot_taken(slot) { slot += 1 }
-    db.indexes.push(Index { key, path, dir: Extent { at: 0, len: 0, crc: 0 }, slot, debt: 0, fresh: true })
+    db.indexes.push(Index { key, path, dir: Extent { at: 0, len: 0, crc: 0 }, slot, debt: 0, fresh: true, whole: true })
     true
 }
 
@@ -236,7 +251,7 @@ priv fn Db.slot_taken(db: Db, slot: u64) -> bool {
 
 // --- keeping indexes up to date ---
 
-/// Appends the index key of the record `id` whose value is at `at`, if it has one.
+/// Appends the index key of the record `id` whose value is at `at`.
 priv fn push_entry(mut out: std.bytes.Bytes, s: Shapes, d: [u8], at: u64, mut path: Vec<Field>, id: [u8]) {
     let v = try { locate(s, d, at, mut path)? } catch {
         QueryError.Unsupported => {
@@ -244,7 +259,8 @@ priv fn push_entry(mut out: std.bytes.Bytes, s: Shapes, d: [u8], at: u64, mut pa
             return
         }
     }
-    if v != NONE && push_scalar_key(mut out, d, v) { out.push_bytes(id) }
+    if v == NONE { out.push_byte(KIND_MISSING) } else { push_value_key(mut out, d, v) }
+    out.push_bytes(id)
 }
 
 priv fn push_aside(mut out: std.bytes.Bytes, id: [u8]) {
@@ -262,7 +278,7 @@ pub fn Db.fold_indexes(db: Db, f: [u8], wal: [u8], how: Rewrite, credit: Vec<u64
         let path = fields_of(x.path)
         let debt: u64 = 0
         let dir = x.dir
-        if x.fresh || db.mem.cut_over(db.log, wal, x.key) != NONE || db.mem.cut_at(db.log, wal, x.key) != NONE {
+        if x.fresh || !x.whole || db.mem.cut_over(db.log, wal, x.key) != NONE || db.mem.cut_at(db.log, wal, x.key) != NONE {
             dir = db.build_index(f, wal, x.key, mut path, mut w)?
         } else {
             let log = std.bytes.Bytes.new()
@@ -276,9 +292,9 @@ pub fn Db.fold_indexes(db: Db, f: [u8], wal: [u8], how: Rewrite, credit: Vec<u64
             let .Some(next) = t.fold(f, log, how, mut w)? else { return .None }
             dir = next
         }
-        // A field no record has left is not worth an index.
+        // The collection is gone.
         if dir.len == 0 { continue }
-        kept.push(Index { key: x.key.clone(), path: x.path.clone(), dir, slot: x.slot, debt, fresh: false })
+        kept.push(Index { key: x.key.clone(), path: x.path.clone(), dir, slot: x.slot, debt, fresh: false, whole: true })
     }
     .Some(move kept)
 }
@@ -375,7 +391,6 @@ priv fn Db.build_index(db: Db, f: [u8], wal: [u8], key: [u8], mut path: Vec<Fiel
             aside.push_bytes(name.view_range(0, end))
             push_aside(mut entry, name.view_range(0, end - 1))
         }
-        if entry.len() == 0 { continue }
         let at = buf.len()
         push_index_row(mut buf, OP_PUT, entry)
         entry.resize(std.num.max(entry.len(), 16), 0)
