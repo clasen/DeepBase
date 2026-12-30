@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 const OPS = 1000;
 const SMALL_OPS = 200;
 const SUSTAINED_OPS = 50000;
+// Queries on one field that are enough for deepblood to index it.
+const INDEXING_OPS = 32;
 const DRIVERS = {
   sqlite: { file: '../packages/driver-sqlite/src/index.js', name: 'SqliteDriver', extension: '.db', options: { pragma: 'balanced' } },
   blood: { file: '../packages/deepblood/src/index.js', name: 'BloodDriver', extension: '.dblood', options: { durability: 'balanced' } },
@@ -111,10 +113,14 @@ async function measureReads(driverName, dir, size) {
   return results;
 }
 
+function queryRounds(size) {
+  return size > 100000 ? 3 : 10;
+}
+
 async function measureQueries(driverName, dir, size) {
   const { db } = await open(driverName, dir);
   const results = {};
-  const rounds = size > 100000 ? 3 : 10;
+  const rounds = queryRounds(size);
   const users = () => db.query('users');
   results.where = await rate(rounds, i => users().where('id', '=', i * 97 % size).toArray());
   results.whereRange = await rate(rounds, () => users().where('age', '>', 70).where('city', '=', 'Salta').toArray());
@@ -125,7 +131,29 @@ async function measureQueries(driverName, dir, size) {
   return results;
 }
 
-const PHASES = { writes: measureWrites, reads: measureReads, queries: measureQueries };
+// The speed of queries that a process keeps making. deepbase-sqlite reads the
+// whole collection every time, so a few rounds are enough to measure it.
+async function measureRepeatedQueries(driverName, dir, size) {
+  const { db, file } = await open(driverName, dir);
+  const results = {};
+  const queries = {
+    where: i => db.query('users').where('id', '=', i * 97 % size).toArray(),
+    orderBy: () => db.query('users').orderBy('score', 'desc').take(10).toArray(),
+  };
+  for (const [name, query] of Object.entries(queries)) {
+    if (driverName === 'blood') {
+      await rate(INDEXING_OPS, query);
+      // Waits for the index, which is built between writes.
+      await db.getDriver(0).checkpoint();
+    }
+    results[name] = await rate(driverName === 'blood' ? SUSTAINED_OPS : queryRounds(size), query);
+  }
+  await db.disconnect();
+  results.diskClosed = diskUsage(file);
+  return results;
+}
+
+const PHASES = { writes: measureWrites, reads: measureReads, queries: measureQueries, repeated: measureRepeatedQueries };
 
 const ROWS = [
   ['writes', 'write', 'Sequential write', 'rate', 2],
@@ -142,9 +170,12 @@ const ROWS = [
   ['queries', 'where', 'query().where(id =)', 'rate', 5],
   ['queries', 'whereRange', 'query().where(range).where(=)', 'rate', 5],
   ['queries', 'orderBy', 'query().orderBy().take(10)', 'rate', 5],
+  ['repeated', 'where', 'query().where(id =), repeated', 'rate'],
+  ['repeated', 'orderBy', 'query().orderBy().take(10), repeated', 'rate'],
   ['queries', 'page', 'query().skip().take(10)', 'rate'],
   ['queries', 'readAll', 'get() of every record', 'rate'],
   ['writes', 'diskClosed', 'Disk, closed', 'bytes', 2],
+  ['repeated', 'diskClosed', 'Disk, closed, after the repeated queries', 'bytes'],
   ['writes', 'diskOpen', 'Disk, open after writes', 'bytes', 2],
   ['writes', 'peakRss', 'Peak RSS, writing', 'bytes', 1],
   ['reads', 'peakRss', 'Peak RSS, reading', 'bytes', 1],

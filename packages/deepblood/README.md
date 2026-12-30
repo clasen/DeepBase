@@ -85,16 +85,15 @@ such as `orderBy()` over a field that mixes numbers and strings.
 A `where()`, or an `orderBy()` that a `take()` follows, visits every record of
 the collection until its field has an index. deepblood builds one by itself, in
 the file, after about 16 queries that read 10,000 records or more to keep a
-small part of them. Reads go on meanwhile, and
-writes wait: 0.13 s with 1,000,000 records. Results never depend on whether
-there is an index.
+small part of them. Reads go on meanwhile, and writes wait: 0.13 s with
+1,000,000 records. Results never depend on whether there is an index.
 
 | Query | Records | Visiting every record | With an index |
 |---|---:|---:|---:|
-| `where('id', '=', x)` | 100,000 | 3.5 ms | 0.006 ms |
-| | 1,000,000 | 33 ms | 0.007 ms |
-| `orderBy('score', 'desc').take(10)` | 100,000 | 4.4 ms | 0.012 ms |
-| | 1,000,000 | 42 ms | 0.009 ms |
+| `where('id', '=', x)` | 100,000 | 3.4 ms | 0.003 ms |
+| | 1,000,000 | 35 ms | 0.004 ms |
+| `orderBy('score', 'desc').take(10)` | 100,000 | 4.2 ms | 0.008 ms |
+| | 1,000,000 | 42 ms | 0.008 ms |
 
 - Indexes serve `=`, `in`, `>`, `>=`, `<` and `<=`, on fields of any depth, in
   the `where()` steps that open the chain. `!=` does not use them.
@@ -104,7 +103,8 @@ there is an index.
 - `set()` costs the same with indexes. They catch up when the log is folded into
   the file, and until then a query also looks through the log, which takes up to
   0.5 ms, or 1.7 ms when it sorts.
-- Each one adds to the file: 28% for a numeric field in records of eight fields.
+- Each one adds to the file. Two on numeric fields take one of 100,000 records of
+  eight fields from 7.71 MB to 11.4 MB.
 - A collection has four at most. One whose upkeep outweighs its use is dropped.
 - With `autoIndex: false` none is built, and `vacuum()` removes those the file
   has.
@@ -171,47 +171,50 @@ group itself among its siblings. The entries inside keep their order.
 Against `deepbase-sqlite`, both with the `balanced` guarantee, over collections
 of 100,000 and 1,000,000 records of eight fields. Medians of 15 and 5 runs, each
 in its own process, on an Apple M4 Max with Node.js 22.23
-(`npm run bench:blood`). Disk is blocks in use. Queries run a few times per
-process, so none of them has an [index](#automatic-indexes).
+(`npm run bench:blood`). Disk is blocks in use. The repeated queries have an
+[index](#automatic-indexes), and the others run too few times to get one.
 
 | Measure | sqlite, 100k | deepblood, 100k | sqlite, 1M | deepblood, 1M |
 |---|---:|---:|---:|---:|
-| Sequential write | 49k/s | 207k/s | 46k/s | 201k/s |
-| upd() | 37k/s | 112k/s | 41k/s | 101k/s |
-| inc() | 49k/s | 211k/s | 34k/s | 205k/s |
-| del() | 23k/s | 197k/s | 74k/s | 184k/s |
-| Concurrent write (1,000 at once) | 191k/s | 419k/s | 176k/s | 552k/s |
-| Concurrent inc() (1,000 at once) | 221k/s | 550k/s | 210k/s | 535k/s |
-| Mixed, 75% reads | 163k/s | 496k/s | 71k/s | 472k/s |
-| Sequential read, first 1,000 | 150k/s | 293k/s | 127k/s | 277k/s |
-| Sequential read, sustained | 232k/s | 950k/s | 215k/s | 807k/s |
-| Read of one field | 148k/s | 367k/s | 143k/s | 331k/s |
-| Concurrent read | 192k/s | 526k/s | 183k/s | 497k/s |
-| query().where(id =) | 6.7/s | 301/s | 0.4/s | 29.1/s |
-| query().where(range).where(=) | 6.7/s | 226/s | 0.4/s | 22.1/s |
-| query().orderBy().take(10) | 4.6/s | 240/s | 0.3/s | 24.4/s |
-| query().skip().take(10) | 1952/s | 76k/s | 2704/s | 15k/s |
-| get() of every record | 8.1/s | 17.6/s | 0.5/s | 1.3/s |
+| Sequential write | 49k/s | 207k/s | 45k/s | 195k/s |
+| upd() | 36k/s | 113k/s | 41k/s | 98k/s |
+| inc() | 47k/s | 204k/s | 33k/s | 198k/s |
+| del() | 22k/s | 199k/s | 74k/s | 192k/s |
+| Concurrent write (1,000 at once) | 193k/s | 420k/s | 180k/s | 534k/s |
+| Concurrent inc() (1,000 at once) | 220k/s | 530k/s | 214k/s | 452k/s |
+| Mixed, 75% reads | 163k/s | 481k/s | 71k/s | 449k/s |
+| Sequential read, first 1,000 | 152k/s | 293k/s | 127k/s | 273k/s |
+| Sequential read, sustained | 228k/s | 922k/s | 212k/s | 721k/s |
+| Read of one field | 147k/s | 361k/s | 139k/s | 324k/s |
+| Concurrent read | 195k/s | 523k/s | 172k/s | 486k/s |
+| query().where(id =) | 6.7/s | 290/s | 0.4/s | 28.2/s |
+| query().where(range).where(=) | 6.6/s | 217/s | 0.4/s | 21.4/s |
+| query().orderBy().take(10) | 4.6/s | 237/s | 0.3/s | 24.0/s |
+| query().where(id =), repeated | 6.7/s | 358k/s | 0.4/s | 282k/s |
+| query().orderBy().take(10), repeated | 4.4/s | 124k/s | 0.3/s | 131k/s |
+| query().skip().take(10) | 1988/s | 65k/s | 2644/s | 15k/s |
+| get() of every record | 8.1/s | 18.5/s | 0.5/s | 1.3/s |
 | Disk, closed | 21.2 MB | 7.71 MB | 210.2 MB | 96.5 MB |
+| Disk, closed, after the repeated queries | 21.2 MB | 11.4 MB | 210.2 MB | 128.5 MB |
 | Disk, open after writes | 25.3 MB | 11.5 MB | 215.4 MB | 84.6 MB |
-| Peak RSS, writing | 115.2 MB | 104.2 MB | 165.4 MB | 134.6 MB |
-| Peak RSS, reading | 69.4 MB | 62.5 MB | 87.1 MB | 62.9 MB |
-| Peak RSS, querying | 432.4 MB | 63.8 MB | 2749.4 MB | 169.7 MB |
-| Private memory, writing | 70.1 MB | 61.9 MB | 86.4 MB | 80.9 MB |
-| Private memory, reading | 21.2 MB | 20.5 MB | 21.3 MB | 20.5 MB |
-| Private memory, querying | 357.1 MB | 21.3 MB | 2299.5 MB | 58.6 MB |
+| Peak RSS, writing | 115.2 MB | 104.6 MB | 165.8 MB | 136.6 MB |
+| Peak RSS, reading | 69.4 MB | 62.5 MB | 87.0 MB | 62.9 MB |
+| Peak RSS, querying | 431.9 MB | 64.0 MB | 2749.1 MB | 169.8 MB |
+| Private memory, writing | 70.2 MB | 62.1 MB | 86.8 MB | 82.7 MB |
+| Private memory, reading | 21.1 MB | 20.5 MB | 21.3 MB | 20.5 MB |
+| Private memory, querying | 356.9 MB | 21.4 MB | 2301.8 MB | 58.6 MB |
 
 Where the gain is small or absent:
 
 - The first reads of a process are the slowest with both drivers, and deepblood
   gains less there because the runtime still has to compile its decoder. On Linux
-  arm64 the first 1,000 gain 1.33x and sustained reads 3.16x.
+  arm64 the first 1,000 gain 1.36x and sustained reads 3.02x.
 - Reading the whole collection costs mostly the creation of its JavaScript
   objects, which no storage format avoids.
 - A process that only reads uses the same private memory with both drivers. It
   is the runtime's own.
 - On Bun 1.5 speed improves by more than on Node.js, but private memory while
-  writing 100,000 records was 51 MB against 47 MB.
+  writing 100,000 records was 52 MB against 47 MB.
 
 [Benchmark Results](https://github.com/clasen/DeepBase/blob/main/BENCHMARK_RESULTS.md#deepblood-against-deepbase-sqlite)
 has the Linux and Bun measurements.

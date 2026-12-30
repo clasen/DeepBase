@@ -810,18 +810,22 @@ compares each operation and profile against 3.12 and explains why Bun writes
 slower on macOS.
 
 `deepblood` against `deepbase-sqlite`, both `balanced`, with 100,000 records on
-the same machine (Node.js 22, measured on 2026-12-29):
+the same machine (Node.js 22, measured on 2026-12-30). The repeated queries have
+an [automatic index](packages/deepblood/README.md#automatic-indexes):
 
 | Measure | sqlite, macOS | deepblood, macOS | Gain, macOS | Gain, Linux (Docker) |
 |---|---:|---:|---:|---:|
-| Sequential write | 49k/s | 207k/s | 4.21x | 5.16x |
-| Concurrent write (1,000 at once) | 191k/s | 419k/s | 2.19x | 1.95x |
-| Sequential read, first 1,000 | 150k/s | 293k/s | 1.96x | 1.33x |
-| Sequential read, sustained | 232k/s | 950k/s | 4.10x | 3.16x |
-| query().where(id =) | 6.7/s | 301/s | 44.85x | 51.18x |
-| query().orderBy().take(10) | 4.6/s | 240/s | 52.45x | 64.51x |
+| Sequential write | 49k/s | 207k/s | 4.23x | 5.09x |
+| Concurrent write (1,000 at once) | 193k/s | 420k/s | 2.18x | 1.92x |
+| Sequential read, first 1,000 | 152k/s | 293k/s | 1.93x | 1.36x |
+| Sequential read, sustained | 228k/s | 922k/s | 4.05x | 3.02x |
+| query().where(id =) | 6.7/s | 290/s | 43.30x | 52.47x |
+| query().orderBy().take(10) | 4.6/s | 237/s | 51.83x | 65.12x |
+| query().where(id =), repeated | 6.7/s | 358k/s | 53,400x | 57,500x |
+| query().orderBy().take(10), repeated | 4.4/s | 124k/s | 28,400x | 32,800x |
 | Disk, closed | 21.2 MB | 7.71 MB | 2.75x | 2.75x |
-| Peak RSS, querying | 432.4 MB | 63.8 MB | 6.77x | 6.70x |
+| Disk, closed, after the repeated queries | 21.2 MB | 11.4 MB | 1.87x | 1.87x |
+| Peak RSS, querying | 431.9 MB | 64.0 MB | 6.75x | 6.61x |
 
 [Benchmark Results](./BENCHMARK_RESULTS.md#deepblood-against-deepbase-sqlite) has
 every measure, including Bun and the cases where the gain is small or negative.
