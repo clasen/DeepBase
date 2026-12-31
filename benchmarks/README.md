@@ -2,6 +2,9 @@
 
 Comprehensive performance benchmarks for all DeepBase drivers.
 
+The Drizzle, MongoDB, Redis and Redis-JSON drivers are
+[deprecated](../README.md#deprecated-drivers). Their benchmarks and results stay as a reference.
+
 ## Quick Start
 
 ```bash

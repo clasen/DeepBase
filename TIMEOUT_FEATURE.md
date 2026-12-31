@@ -83,13 +83,16 @@ try {
 
 ## Examples
 
+`RemoteDriver` stands for your own `DeepBaseDriver` that talks to a server over the
+network, the case where timeouts help most.
+
 ### Example 1: Basic Timeout
 
 ```javascript
 import { DeepBase } from 'deepbase';
-import { RedisDriver } from 'deepbase-redis';
+import { RemoteDriver } from './remote-driver.js';
 
-const db = new DeepBase([new RedisDriver()], {
+const db = new DeepBase([new RemoteDriver({ url: process.env.STORE_URL })], {
   timeout: 5000  // 5 second timeout for all operations
 });
 
@@ -108,7 +111,7 @@ try {
 ### Example 2: Different Timeouts for Read/Write
 
 ```javascript
-const db = new DeepBase([new MongoDriver()], {
+const db = new DeepBase([new RemoteDriver({ url: process.env.STORE_URL })], {
   readTimeout: 2000,   // Fast reads
   writeTimeout: 10000  // Allow longer for writes
 });
@@ -127,8 +130,8 @@ await db.set('data', 'key', 'value');
 ```javascript
 const db = new DeepBase(
   [
-    new RedisDriver({ host: 'slow-redis-server' }),
-    new JsonDriver({ name: 'backup' })
+    new RemoteDriver({ url: 'https://slow-server' }),
+    new JsonDriver({ path: '/var/lib/myapp/backup', name: 'backup' })
   ],
   {
     readTimeout: 3000,
@@ -139,7 +142,7 @@ const db = new DeepBase(
 
 await db.connect();
 
-// Will try Redis first with 3s timeout, fallback to JSON if timeout
+// Will try the remote store first with 3s timeout, fallback to JSON if timeout
 const value = await db.get('user', '123');
 ```
 
@@ -148,9 +151,9 @@ const value = await db.get('user', '123');
 ```javascript
 const db = new DeepBase(
   [
-    new RedisDriver({ host: process.env.REDIS_HOST }),
-    new MongoDriver({ uri: process.env.MONGO_URI }),
-    new JsonDriver({ name: 'local-cache' })
+    new RemoteDriver({ url: process.env.STORE_URL }),
+    new RemoteDriver({ url: process.env.STORE_REPLICA_URL }),
+    new JsonDriver({ path: '/var/lib/myapp/data', name: 'local-copy' })
   ],
   {
     readTimeout: 2000,      // Fast response for reads

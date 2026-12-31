@@ -1,5 +1,8 @@
 # deepbase-drizzle
 
+> **Deprecated.** This driver gets no new releases. Version 4.4.1 is the last one and works with `deepbase` 4.x.
+> See [how to move the data to SQLite](https://github.com/clasen/DeepBase#deprecated-drivers).
+
 [DeepBase](https://github.com/clasen/DeepBase) driver on top of [Drizzle ORM](https://orm.drizzle.team/). **This package does not depend on any specific database** — you pass a Drizzle `db` built from your dialect (`drizzle-orm/better-sqlite3`, `drizzle-orm/node-postgres`, etc.).
 
 ## Install
@@ -45,6 +48,22 @@ const store = new DeepBase(
 );
 await store.connect(); // creates table automatically if it does not exist
 await store.set('user', 'alice', { age: 30 });
+```
+
+## Example: PostgreSQL / Supabase
+
+```javascript
+import DeepBase from 'deepbase';
+import DrizzleDriver from 'deepbase-drizzle';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const db = drizzle({ client: pool });
+
+const store = new DeepBase(new DrizzleDriver({ db, client: pool }));
+await store.connect();
+await store.set('users', 'alice', { name: 'Alice' });
 ```
 
 The monorepo tests use [`test/sqlite-fixture.js`](test/sqlite-fixture.js) (`createSqliteDrizzleDriver`) as a **dev-only** helper; it is not part of the published API.

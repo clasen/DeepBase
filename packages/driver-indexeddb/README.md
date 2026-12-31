@@ -451,8 +451,6 @@ const path = await db.add('items', { name: 'Item' });
 For Node.js environments, use:
 - `deepbase-json` for development
 - `deepbase-sqlite` for production
-- `deepbase-mongodb` for scalability
-- `deepbase-redis` for caching
 
 ## 🔍 Debugging
 

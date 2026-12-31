@@ -16,7 +16,7 @@ Antes de publicar, asegúrate de:
 
 Hemos creado un script automatizado que:
 
-- ✅ Actualiza las versiones en todos los `package.json`
+- ✅ Actualiza las versiones en los `package.json` de los packages publicados
 - ✅ Sincroniza las dependencias entre packages
 - ✅ Ejecuta todos los tests
 - ✅ Publica los packages en el orden correcto
@@ -117,12 +117,15 @@ El script publica los packages en este orden:
 
 1. `deepbase` (core) - No depende de nada
 2. `deepbase-json` - Depende de deepbase
-3. `deepbase-mongodb` - Depende de deepbase
-4. `deepbase-redis` - Depende de deepbase
-5. `deepbase-sqlite` - Depende de deepbase
-6. `deepblood` - Depende de deepbase
+3. `deepbase-sqlite` - Depende de deepbase
+4. `deepbase-indexeddb` - Depende de deepbase
+5. `deepblood` - Depende de deepbase
 
 Este orden asegura que las dependencias estén disponibles antes de publicar los packages que las usan.
+
+### Drivers deprecados
+
+`deepbase-drizzle`, `deepbase-mongodb`, `deepbase-redis` y `deepbase-redis-json` quedan fuera del script y se mantienen en 4.4.1. No los publiques de nuevo: una versión posterior al `npm deprecate` sale sin el aviso.
 
 ## Gestión de Versiones
 
@@ -138,14 +141,14 @@ Seguimos [Semantic Versioning](https://semver.org/):
 
 El script mantiene **todas las versiones sincronizadas** entre:
 - El monorepo root
-- Todos los packages individuales
+- Los packages publicados (los deprecados quedan en 4.4.1)
 - Las dependencias entre packages
 
 Por ejemplo, si publicas la versión `3.1.0`:
 - `deepbase`: `3.1.0`
 - `deepbase-json`: `3.1.0`
 - En `deepbase/package.json`: `"deepbase-json": "^3.1.0"`
-- En `deepbase-mongodb/package.json`: `"deepbase": "^3.1.0"` (peerDependency)
+- En `deepbase-sqlite/package.json`: `"deepbase": "^3.1.0"` (peerDependency)
 
 ## Troubleshooting
 
@@ -165,9 +168,8 @@ No tienes permisos para publicar. Contacta al owner del package.
 # Ejecuta tests individualmente para identificar el problema
 bun run test:core
 bun run test:json
-bun run test:mongodb
-bun run test:redis
 bun run test:sqlite
+bun run test:blood
 ```
 
 ### Revertir Cambios de Versión
@@ -204,9 +206,9 @@ bun run test
 # 4. Publicar en orden
 cd packages/core && bun publish --access public
 cd ../driver-json && bun publish --access public
-cd ../driver-mongodb && bun publish --access public
-cd ../driver-redis && bun publish --access public
 cd ../driver-sqlite && bun publish --access public
+cd ../driver-indexeddb && bun publish --access public
+cd ../deepblood && bun run build && bun run build:linux && bun publish --access public
 
 # 5. Commit y tag
 git add .

@@ -1,5 +1,8 @@
 # deepbase-redis
 
+> **Deprecated.** This driver gets no new releases. Version 4.4.1 is the last one and works with `deepbase` 4.x.
+> See [how to move the data to SQLite](https://github.com/clasen/DeepBase#deprecated-drivers).
+
 Vanilla Redis driver for DeepBase (no modules required).
 
 ## Installation

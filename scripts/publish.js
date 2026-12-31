@@ -36,15 +36,13 @@ function exec(cmd, cwd = ROOT, silent = false) {
   }
 }
 
-// Define the correct publishing order
+// Define the correct publishing order.
+// The deprecated drivers (drizzle, mongodb, redis, redis-json) stay out: a version
+// published after `npm deprecate` would not carry the warning.
 const PACKAGES = [
   { name: 'deepbase', path: 'packages/core' },
   { name: 'deepbase-json', path: 'packages/driver-json' },
-  { name: 'deepbase-mongodb', path: 'packages/driver-mongodb' },
-  { name: 'deepbase-redis', path: 'packages/driver-redis' },
-  { name: 'deepbase-redis-json', path: 'packages/driver-redis-json' },
   { name: 'deepbase-sqlite', path: 'packages/driver-sqlite' },
-  { name: 'deepbase-drizzle', path: 'packages/driver-drizzle' },
   { name: 'deepbase-indexeddb', path: 'packages/driver-indexeddb' },
   { name: 'deepblood', path: 'packages/deepblood', build: ['build', 'build:linux'] },
 ];
@@ -390,7 +388,7 @@ Examples:
 
 The script:
   1. Builds the native binaries of deepblood (needs Blood, Clang and Docker running)
-  2. Updates versions in all package.json files
+  2. Updates versions in the package.json of every published package
   3. Updates dependencies between packages
   4. Runs tests (optional)
   5. Creates commit, tag and pushes to git

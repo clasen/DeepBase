@@ -22,9 +22,8 @@ DeepBase is split into modular packages:
 - **`deepbase`** - Core library (includes `deepbase-json` as dependency)
 - **`deepbase-json`** - JSON filesystem driver (no external DB dependencies!)
 - **`deepbase-sqlite`** - SQLite driver (embedded database, ACID compliant)
-- **`deepbase-mongodb`** - MongoDB driver
-- **`deepbase-redis`** - Redis driver (vanilla, works with any Redis)
-- **`deepbase-redis-json`** - Redis Stack driver (requires RedisJSON module)
+
+`deepbase-drizzle`, `deepbase-mongodb`, `deepbase-redis` and `deepbase-redis-json` are [deprecated](#deprecated-drivers).
 
 ## 🚀 Quick Start
 
@@ -58,19 +57,19 @@ console.log(alice); // { name: 'Alice', age: 30 }
 path to your application module instead of `process.cwd()` or the installed
 package location.
 
-### Multi-Driver Setup (MongoDB + JSON Backup)
+### Multi-Driver Setup (SQLite + JSON Backup)
 
 ```bash
-npm install deepbase deepbase-json deepbase-mongodb
+npm install deepbase deepbase-json deepbase-sqlite
 ```
 
 ```javascript
 import DeepBase from 'deepbase';
 import { JsonDriver } from 'deepbase-json';
-import MongoDriver from 'deepbase-mongodb';
+import SqliteDriver from 'deepbase-sqlite';
 
 const db = new DeepBase([
-  new MongoDriver({ url: 'mongodb://localhost:27017' }),
+  new SqliteDriver({ path: '/var/lib/myapp/data', name: 'mydb' }),
   new JsonDriver({ path: '/var/lib/myapp/backup' })
 ], {
   writeAll: true,           // Write to all drivers
@@ -80,10 +79,10 @@ const db = new DeepBase([
 
 await db.connect();
 
-// Writes to both MongoDB and JSON
+// Writes to both SQLite and JSON
 await db.set('config', 'version', '1.0.0');
 
-// Reads from MongoDB (or JSON if MongoDB is down)
+// Reads from SQLite (or JSON if SQLite fails)
 const version = await db.get('config', 'version');
 ```
 
@@ -143,17 +142,17 @@ One of the most powerful features is built-in data migration:
 ```javascript
 import DeepBase from 'deepbase';
 import JsonDriver from 'deepbase-json';
-import MongoDriver from 'deepbase-mongodb';
+import SqliteDriver from 'deepbase-sqlite';
 
 // Setup with both drivers
 const db = new DeepBase([
   new JsonDriver({ path: '/var/lib/myapp/data', name: 'mydb' }), // Source (index 0)
-  new MongoDriver({ url: 'mongodb://localhost:27017' }) // Target (index 1)
+  new SqliteDriver({ path: '/var/lib/myapp/data', name: 'mydb' }) // Target (index 1)
 ]);
 
 await db.connect();
 
-// Migrate all data from JSON (0) to MongoDB (1)
+// Migrate all data from JSON (0) to SQLite (1)
 const result = await db.migrate(0, 1, {
   clear: true,      // Clear target before migration
   batchSize: 100,   // Progress callback every 100 items
@@ -174,18 +173,17 @@ await db.syncAll();
 
 ## 🏗️ Advanced: Three-Tier Architecture
 
-For maximum reliability, use multiple backends with priority:
+For maximum reliability, use multiple copies with priority:
 
 ```javascript
 import DeepBase from 'deepbase';
-import MongoDriver from 'deepbase-mongodb';
+import SqliteDriver from 'deepbase-sqlite';
 import JsonDriver from 'deepbase-json';
-import RedisDriver from 'deepbase-redis';
 
 const db = new DeepBase([
-  new MongoDriver({ url: 'mongodb://localhost:27017' }),  // Primary
-  new JsonDriver({ path: '/var/lib/myapp/persistence' }),              // Backup
-  new RedisDriver({ url: 'redis://localhost:6379' })      // Cache
+  new SqliteDriver({ path: '/var/lib/myapp/data', name: 'mydb' }), // Primary
+  new JsonDriver({ path: '/var/lib/myapp/backup' }),               // Backup
+  new JsonDriver({ path: '/mnt/backup/myapp' })                    // Copy on another disk
 ], {
   writeAll: true,           // Replicate writes to all three
   readFirst: true,          // Read from first available
@@ -194,17 +192,17 @@ const db = new DeepBase([
 
 await db.connect();
 
-// Writes to all three backends
+// Writes to all three
 await db.set('users', 'john', { name: 'John' });
 
-// If MongoDB fails, reads from JSON
-// If both fail, reads from Redis
+// If SQLite fails, reads from the JSON backup
+// If both fail, reads from the copy on the other disk
 const user = await db.get('users', 'john');
 ```
 
 **Benefits:**
-- ✅ Automatic failover if any backend goes down
-- ✅ Data replication across all backends
+- ✅ Automatic failover if any copy fails
+- ✅ Data replication across all copies
 - ✅ Zero downtime during migrations
 - ✅ Easy recovery from failures
 
@@ -304,8 +302,8 @@ const db = new DeepBase(new JsonDriver({ path: '/var/lib/myapp/data' }), {
 
 // Different timeouts for reads and writes
 const db2 = new DeepBase([
-  new RedisDriver({ url: 'redis://slow-server:6379' }),
-  new JsonDriver({ path: '/var/lib/myapp/backup' }) // Fallback if Redis times out
+  new RemoteDriver({ url: 'https://slow-server' }), // Your own driver, see Creating Custom Drivers
+  new JsonDriver({ path: '/var/lib/myapp/backup' }) // Fallback if it times out
 ], {
   readTimeout: 2000,   // 2 seconds for reads (get, keys, values, entries)
   writeTimeout: 5000,  // 5 seconds for writes (set, del, inc, dec, add, upd)
@@ -372,75 +370,35 @@ new SqliteDriver({
 
 No external dependencies required - embedded database!
 
-### MongoDB Driver (`deepbase-mongodb`)
+### Deprecated drivers
 
-MongoDB storage. Perfect for:
-- Production applications
-- Large datasets
-- Complex queries
-- Scalability
+These drivers get no new releases. Version 4.4.1 is the last one and works with
+`deepbase` 4.x:
 
-```javascript
-new MongoDriver({
-  url: 'mongodb://localhost:27017',
-  database: 'myapp',       // Database name
-  collection: 'documents'  // Collection name
-})
-```
+- [`deepbase-drizzle`](https://github.com/clasen/DeepBase/blob/main/packages/driver-drizzle/README.md)
+- [`deepbase-mongodb`](https://github.com/clasen/DeepBase/blob/main/packages/driver-mongodb/README.md)
+- [`deepbase-redis`](https://github.com/clasen/DeepBase/blob/main/packages/driver-redis/README.md)
+- [`deepbase-redis-json`](https://github.com/clasen/DeepBase/blob/main/packages/driver-redis-json/README.md)
 
-Requires MongoDB:
-```bash
-docker run -d -p 27017:27017 mongodb/mongodb-community-server:latest
-```
-
-### Redis Driver (`deepbase-redis`)
-
-Vanilla Redis storage (no modules required). Perfect for:
-- Caching
-- Session storage
-- High-performance reads/writes
-- Works with any Redis installation
+To move the data to SQLite, load both drivers and [migrate](#-migration-between-drivers):
 
 ```javascript
-new RedisDriver({
-  url: 'redis://localhost:6379',
-  prefix: 'myapp'          // Key prefix
-})
+import DeepBase from 'deepbase';
+import MongoDriver from 'deepbase-mongodb';
+import SqliteDriver from 'deepbase-sqlite';
+
+const db = new DeepBase([
+  new MongoDriver({ url: 'mongodb://localhost:27017', database: 'myapp' }),
+  new SqliteDriver({ path: '/var/lib/myapp/data', name: 'mydb' })
+]);
+
+const { migrated, errors } = await db.migrate(0, 1); // Replaces what the target holds
+await db.disconnect();
 ```
 
-Requires standard Redis:
-```bash
-docker run -d -p 6379:6379 redis:latest
-```
-
-**Note:** Uses JSON serialization. For atomic JSON operations, use `deepbase-redis-json` instead.
-
-### Redis-JSON Driver (`deepbase-redis-json`)
-
-Redis Stack storage with RedisJSON module. Perfect for:
-- Caching with large nested objects
-- High-performance reads/writes
-- Atomic JSON path operations
-- Real-time applications
-
-```javascript
-import RedisDriver from 'deepbase-redis-json';
-
-new RedisDriver({
-  url: 'redis://localhost:6379',
-  prefix: 'myapp'          // Key prefix
-})
-```
-
-Requires Redis Stack (includes RedisJSON):
-```bash
-docker run -d -p 6379:6379 redis/redis-stack-server:latest
-```
-
-**Benefits over vanilla Redis driver:**
-- Atomic JSON path operations
-- More efficient for partial updates
-- Native JSON.NUMINCRBY for atomic increments
+SQLite and `deepblood` files belong to one machine. If several servers write the
+same data, use a client-server database directly or write a
+[custom driver](#%EF%B8%8F-creating-custom-drivers) for it.
 
 ## 🧪 Custom JSON Serialization
 
@@ -556,9 +514,9 @@ class MyCustomDriver extends DeepBaseDriver {
 Check the `/examples` folder for complete examples:
 
 1. **Simple JSON** - Basic single-driver usage
-2. **Multi-Driver** - MongoDB with JSON backup
-3. **Migration** - Moving data from JSON to MongoDB
-4. **Three-Tier** - Full production-ready setup
+2. **Multi-Driver** - SQLite with JSON backup
+3. **Migration** - Moving data from JSON to SQLite
+4. **Three-Tier** - SQLite with two JSON copies
 
 ## 🤔 Why DeepBase?
 

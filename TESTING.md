@@ -6,7 +6,7 @@ DeepBase includes comprehensive unit tests for the core library and drivers.
 
 ### Prerequisites
 
-For MongoDB and Redis tests, ensure services are running:
+The tests of the deprecated MongoDB and Redis drivers need their services running:
 
 ```bash
 # Start MongoDB (if not running)
@@ -42,8 +42,8 @@ bun run test
 This runs tests for:
 - `deepbase` - Core orchestration layer (includes deepbase-json)
 - `deepbase-json` - JSON filesystem driver
-- `deepbase-mongodb` - MongoDB driver
-- `deepbase-redis` - Redis Stack driver
+- `deepbase-sqlite` - SQLite driver
+- The deprecated drivers: `deepbase-mongodb`, `deepbase-redis`, `deepbase-redis-json` and `deepbase-drizzle`
 
 ### Run Specific Package Tests
 
@@ -54,10 +54,10 @@ bun run test:core
 # JSON driver only
 bun run test:json
 
-# MongoDB driver only
+# MongoDB driver only (deprecated)
 bun run test:mongodb
 
-# Redis driver only
+# Redis driver only (deprecated)
 bun run test:redis
 ```
 

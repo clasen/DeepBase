@@ -4,18 +4,10 @@ This folder contains examples demonstrating the DeepBase multi-driver system.
 
 ## Prerequisites
 
-### For MongoDB examples:
-```bash
-docker run -d -p 27017:27017 --name mongodb mongodb/mongodb-community-server:latest
-```
+Only `07-redis.js` needs a server. It uses the deprecated `deepbase-redis` driver:
 
-### For Redis examples:
 ```bash
-# For vanilla Redis (used in examples)
 docker run -d -p 6379:6379 --name redis redis:latest
-
-# Or for Redis Stack with RedisJSON (for deepbase-redis-json)
-docker run -d -p 6379:6379 --name redis-stack redis/redis-stack-server:latest
 ```
 
 ## Running Examples
@@ -26,25 +18,25 @@ bun run example1
 ```
 Demonstrates basic usage with a single JSON driver.
 
-### Example 2: Multi-Driver (MongoDB + JSON)
+### Example 2: Multi-Driver (SQLite + JSON)
 ```bash
 bun run example2
 ```
 Shows how to use multiple drivers with automatic fallback.
 
-### Example 3: Migration from JSON to MongoDB
+### Example 3: Migration from JSON to SQLite
 ```bash
 bun run example3
 ```
-Demonstrates migrating existing data from JSON to MongoDB.
+Demonstrates migrating existing data from JSON to SQLite.
 
 ### Example 4: Three-Tier Architecture
 ```bash
 bun run example4
 ```
-Advanced setup with MongoDB (primary), JSON (backup), and Redis (cache).
+Advanced setup with SQLite (primary), a JSON backup, and a second JSON copy meant for another disk.
 
-### Example 14: Drizzle ORM + SQLite
+### Example 14: Drizzle ORM + SQLite (deprecated driver)
 ```bash
 bun run example14
 ```
@@ -68,6 +60,5 @@ Demonstrates race condition protection in concurrent operations (banking, invent
 ## Notes
 
 - All examples create data in the `./data` directory
-- MongoDB and Redis examples require the respective services running
 - The system gracefully handles missing drivers and provides fallback
 

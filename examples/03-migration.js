@@ -1,13 +1,13 @@
-// Example 3: Migrating from JSON to MongoDB
+// Example 3: Migrating from JSON to SQLite
 import DeepBase from '../packages/core/src/index.js';
 import { resolvePath } from '../packages/core/src/path.js';
 import { JsonDriver } from '../packages/driver-json/src/index.js';
-import MongoDriver from '../packages/driver-mongodb/src/index.js'; // deepbase-mongodb
+import SqliteDriver from '../packages/driver-sqlite/src/index.js';
 
 const dataPath = resolvePath(import.meta.url, './data');
 
 async function main() {
-  console.log('🌳 DeepBase Example 3: Migration from JSON to MongoDB\n');
+  console.log('🌳 DeepBase Example 3: Migration from JSON to SQLite\n');
   
   // Step 1: Create initial data with JSON driver
   console.log('📝 Step 1: Creating initial data in JSON...');
@@ -36,22 +36,18 @@ async function main() {
   
   await jsonDb.disconnect();
   
-  // Step 2: Setup multi-driver with JSON and MongoDB
-  console.log('\n🔄 Step 2: Setting up multi-driver (JSON + MongoDB)...');
+  // Step 2: Setup multi-driver with JSON and SQLite
+  console.log('\n🔄 Step 2: Setting up multi-driver (JSON + SQLite)...');
   const db = new DeepBase([
     new JsonDriver({ name: 'migration_source', path: dataPath }),
-    new MongoDriver({ 
-      url: 'mongodb://localhost:27017',
-      database: 'deepbase_migrated',
-      collection: 'data'
-    })
+    new SqliteDriver({ name: 'migration_target', path: dataPath })
   ]);
   
   const connectResult = await db.connect();
   console.log(`✅ Connected: ${connectResult.connected}/${connectResult.total} drivers`);
   
-  // Step 3: Migrate from JSON (index 0) to MongoDB (index 1)
-  console.log('\n🚀 Step 3: Starting migration from JSON to MongoDB...');
+  // Step 3: Migrate from JSON (index 0) to SQLite (index 1)
+  console.log('\n🚀 Step 3: Starting migration from JSON to SQLite...');
   const migrationResult = await db.migrate(0, 1, {
     clear: true,
     batchSize: 10,
@@ -64,11 +60,11 @@ async function main() {
   console.log(`   - Items migrated: ${migrationResult.migrated}`);
   console.log(`   - Errors: ${migrationResult.errors}`);
   
-  // Step 4: Verify data in MongoDB
-  console.log('\n🔍 Step 4: Verifying data in MongoDB...');
-  const mongoDriver = db.getDriver(1);
-  const mongoData = await mongoDriver.get();
-  console.log('📊 MongoDB Data:', JSON.stringify(mongoData, null, 2));
+  // Step 4: Verify data in SQLite
+  console.log('\n🔍 Step 4: Verifying data in SQLite...');
+  const sqliteDriver = db.getDriver(1);
+  const sqliteData = await sqliteDriver.get();
+  console.log('📊 SQLite Data:', JSON.stringify(sqliteData, null, 2));
   
   await db.disconnect();
   console.log('\n✅ All done!');

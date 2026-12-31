@@ -67,44 +67,23 @@ The JSON driver (`deepbase-json`) is included automatically. Install additional 
 - [`deepbase-sqlite`](https://www.npmjs.com/package/deepbase-sqlite) - SQLite embedded database
 - [`deepblood`](https://www.npmjs.com/package/deepblood) - Embedded single-file database with a native engine, usable alone or as a driver (experimental)
 - [`deepbase-indexeddb`](https://www.npmjs.com/package/deepbase-indexeddb) - IndexedDB for browser environments
-- [`deepbase-drizzle`](https://www.npmjs.com/package/deepbase-drizzle) - [Drizzle ORM](https://orm.drizzle.team/) — SQLite, PostgreSQL, MySQL, and other dialects via your Drizzle `db` (default table schema is inferred)
-- [`deepbase-mongodb`](https://www.npmjs.com/package/deepbase-mongodb) - MongoDB storage
-- [`deepbase-redis`](https://www.npmjs.com/package/deepbase-redis) - Redis Stack storage
 
-### Drizzle Example (PostgreSQL / MySQL / Supabase)
-
-```javascript
-import DeepBase from 'deepbase';
-import DrizzleDriver from 'deepbase-drizzle';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool } from 'pg';
-
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-const db = drizzle({ client: pool });
-
-const store = new DeepBase(new DrizzleDriver({ db, client: pool }));
-await store.connect(); // creates table automatically if it does not exist
-await store.set('users', 'alice', { name: 'Alice' });
-```
-
-Same pattern works with other Drizzle dialects (`mysql2`, SQLite, etc.).  
-For Supabase Postgres, use the Supabase connection string in `DATABASE_URL`.  
-Optional: set `tableName` if you want a different table than `deepbase_main`.
+`deepbase-drizzle`, `deepbase-mongodb`, `deepbase-redis` and `deepbase-redis-json` are [deprecated](https://github.com/clasen/DeepBase#deprecated-drivers) and get no new releases.
 
 ### Multi-Driver Example
 
 ```javascript
 import DeepBase from 'deepbase';
 import { JsonDriver } from 'deepbase-json';
-import MongoDriver from 'deepbase-mongodb';
+import SqliteDriver from 'deepbase-sqlite';
 
 const db = new DeepBase([
-  new MongoDriver({ url: 'mongodb://localhost:27017' }),
+  new SqliteDriver({ path: '/var/lib/myapp/data', name: 'mydb' }),
   new JsonDriver({ path: '/var/lib/myapp/backup' })
 ], {
   writeAll: true,           // Write to both drivers
   readFirst: true,          // Read from first available
-  failOnPrimaryError: false // Continue if MongoDB fails
+  failOnPrimaryError: false // Continue if SQLite fails
 });
 
 await db.connect();
@@ -285,10 +264,10 @@ Except in `deepblood`, the driver reads the value from its own storage and `eval
 | `deepbase-json` | the object at the path from the JSON file (refreshed from disk first in `multiProcess` mode) |
 | `deepbase-sqlite` | the `key`/`value`/`seq` rows that build the object at the path; a chain that starts with `skip()`/`take()` is answered from the key index, so only the kept records are rebuilt |
 | `deepblood` | only the fields that `where()` and `orderBy()` compare, inside the engine, and then the records that remain; large collections get [indexes](https://github.com/clasen/DeepBase/tree/main/packages/deepblood#automatic-indexes) for the fields that `where()` searches by and `orderBy().take()` sorts by, built automatically; steps from the first `select()` on, and comparisons only JavaScript can resolve, run in memory |
-| `deepbase-drizzle` | the `key`/`value`/`seq` rows that build the object at the path |
-| `deepbase-mongodb` | the document stored under the first path segment, navigating the remaining segments |
-| `deepbase-redis` | the Redis key that holds the path root (`SCAN` + `GET` per key when querying the root) |
-| `deepbase-redis-json` | the RedisJSON document that holds the path root |
+| `deepbase-drizzle` (deprecated) | the `key`/`value`/`seq` rows that build the object at the path |
+| `deepbase-mongodb` (deprecated) | the document stored under the first path segment, navigating the remaining segments |
+| `deepbase-redis` (deprecated) | the Redis key that holds the path root (`SCAN` + `GET` per key when querying the root) |
+| `deepbase-redis-json` (deprecated) | the RedisJSON document that holds the path root |
 | `deepbase-indexeddb` | the root object from IndexedDB, navigating the path in memory |
 
 Drivers that do not implement `query()` reject with `query() is not supported by <DriverName>`. With the encryption plugin, `query()` reads the whole encrypted document and evaluates the steps over its decrypted copy.

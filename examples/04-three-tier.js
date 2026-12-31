@@ -1,30 +1,30 @@
-// Example 4: Three-tier setup (MongoDB primary, JSON secondary, Redis cache)
+// Example 4: Three-tier setup (SQLite primary, JSON backup, second JSON copy)
 import DeepBase from '../packages/core/src/index.js';
 import { resolvePath } from '../packages/core/src/path.js';
 import { JsonDriver } from '../packages/driver-json/src/index.js';
-import MongoDriver from '../packages/driver-mongodb/src/index.js'; // deepbase-mongodb
-import RedisDriver from '../packages/driver-redis/src/index.js'; // deepbase-redis
+import SqliteDriver from '../packages/driver-sqlite/src/index.js';
 
 const dataPath = resolvePath(import.meta.url, './data');
+// In production, point this at another disk
+const copyPath = resolvePath(import.meta.url, './data/copy');
 
 async function main() {
   console.log('🌳 DeepBase Example 4: Three-Tier Architecture\n');
-  console.log('Architecture: MongoDB (primary) → JSON (backup) → Redis (cache)\n');
+  console.log('Architecture: SQLite (primary) → JSON (backup) → JSON (copy on another disk)\n');
   
   // Create three-tier setup
   const db = new DeepBase([
-    new MongoDriver({ 
-      url: 'mongodb://localhost:27017',
-      database: 'deepbase_threetier',
-      collection: 'data'
+    new SqliteDriver({ 
+      name: 'threetier', 
+      path: dataPath
     }),
     new JsonDriver({ 
       name: 'threetier_backup', 
       path: dataPath
     }),
-    new RedisDriver({ 
-      url: 'redis://localhost:6379',
-      prefix: 'threetier'
+    new JsonDriver({ 
+      name: 'threetier_copy', 
+      path: copyPath
     })
   ], {
     writeAll: true,           // Write to all three
@@ -74,10 +74,10 @@ async function main() {
     try {
       const driver = db.getDriver(i);
       const data = await driver.get('system', 'status');
-      const driverName = ['MongoDB', 'JSON', 'Redis'][i];
+      const driverName = ['SQLite', 'JSON backup', 'JSON copy'][i];
       console.log(`   ${driverName}: ${data ? '✅ Data present' : '❌ No data'}`);
     } catch (error) {
-      const driverName = ['MongoDB', 'JSON', 'Redis'][i];
+      const driverName = ['SQLite', 'JSON backup', 'JSON copy'][i];
       console.log(`   ${driverName}: ❌ ${error.message}`);
     }
   }
@@ -86,8 +86,8 @@ async function main() {
   console.log('\n✅ Disconnected from all drivers');
   
   console.log('\n💡 Benefits of three-tier:');
-  console.log('   - If MongoDB fails, system uses JSON');
-  console.log('   - If MongoDB and JSON fail, system uses Redis');
+  console.log('   - If SQLite fails, system uses the JSON backup');
+  console.log('   - If both fail, system uses the copy on the other disk');
   console.log('   - All writes replicate to all tiers');
   console.log('   - Automatic failover and recovery');
 }

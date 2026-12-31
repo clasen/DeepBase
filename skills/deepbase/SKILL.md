@@ -1,22 +1,22 @@
 ---
 name: deepbase
-description: Instructions for working with DeepBase, a multi-driver persistence library for Node.js. Use when the user needs to store or retrieve data, add persistence to a project, set up a key-value store, work with SQLite/MongoDB/Redis/JSON storage, migrate data between backends, handle multi-driver failover, or says things like "save data", "persist data", "I need a database", "store user data", "set up storage", or "integrate DeepBase". Do NOT use for full ORM/relational query needs or raw SQL work.
+description: Instructions for working with DeepBase, a multi-driver persistence library for Node.js. Use when the user needs to store or retrieve data, add persistence to a project, set up a key-value store, work with SQLite/JSON storage, migrate data between backends, handle multi-driver failover, or says things like "save data", "persist data", "I need a database", "store user data", "set up storage", or "integrate DeepBase". Do NOT use for full ORM/relational query needs or raw SQL work.
 metadata:
-  tags: [nodejs, persistence, database, multi-driver, mongodb, redis, sqlite, json]
+  tags: [nodejs, persistence, database, multi-driver, sqlite, json]
 ---
 
 # DeepBase
 
 ## Overview
 
-DeepBase is a multi-driver persistence system for Node.js that provides a unified API across storage backends (JSON, SQLite, deepblood, MongoDB, Redis, IndexedDB). It allows switching or combining backends without changing application code.
+DeepBase is a multi-driver persistence system for Node.js that provides a unified API across storage backends (JSON, SQLite, deepblood, IndexedDB). It allows switching or combining backends without changing application code.
 
 **Use this skill when:**
 - Adding or integrating persistence into a Node.js project
 - Setting up multi-backend storage with automatic failover
 - Migrating data between storage drivers
 - Working with nested object paths for data access
-- Integrating any DeepBase driver package (`deepbase`, `deepbase-sqlite`, `deepblood`, `deepbase-mongodb`, etc.)
+- Integrating any DeepBase driver package (`deepbase`, `deepbase-sqlite`, `deepblood`, etc.)
 
 **Do NOT use this skill when:**
 - The project needs a full ORM or relational query builder (use Prisma, Drizzle, etc.)
@@ -34,9 +34,6 @@ npm install deepbase
 # Optional drivers — install only what you need
 npm install deepbase-sqlite       # SQLite built into the runtime (Node.js 22.16+ or Bun)
 npm install deepblood             # Embedded native engine (macOS arm64, glibc Linux; experimental)
-npm install deepbase-mongodb      # MongoDB
-npm install deepbase-redis        # Redis (vanilla)
-npm install deepbase-redis-json   # Redis Stack (RedisJSON)
 npm install deepbase-indexeddb    # Browser IndexedDB
 ```
 
@@ -60,12 +57,13 @@ await db.disconnect(); // Always disconnect on shutdown
 
 ```javascript
 import DeepBase from 'deepbase';
+import { resolvePath } from 'deepbase/path';
 import { JsonDriver } from 'deepbase-json';
-import { MongoDriver } from 'deepbase-mongodb';
+import { SqliteDriver } from 'deepbase-sqlite';
 
 const db = new DeepBase([
-  new MongoDriver({ url: process.env.MONGO_URL, database: 'myapp', collection: 'data' }),
-  new JsonDriver({ path: './backup', name: 'fallback' })
+  new SqliteDriver({ path: resolvePath(import.meta.url, './data'), name: 'app' }),
+  new JsonDriver({ path: resolvePath(import.meta.url, './backup'), name: 'app' })
 ], {
   writeAll: true,            // Write to all drivers (default: true)
   readFirst: true,           // Read from first available (default: true)
@@ -85,11 +83,8 @@ const { DeepBase } = require('deepbase');
 
 // Individual drivers
 import { JsonDriver } from 'deepbase-json';
-import { MongoDriver } from 'deepbase-mongodb';
 import { SqliteDriver } from 'deepbase-sqlite'; // pragma + busyTimeoutMs/busyRetry; same-host multi-process safe
 import DeepBlood, { BloodDriver } from 'deepblood'; // DeepBlood = DeepBase + BloodDriver in one
-import { RedisDriver } from 'deepbase-redis';
-import { RedisDriver as RedisJsonDriver } from 'deepbase-redis-json';
 import { IndexedDBDriver } from 'deepbase-indexeddb';
 
 // Built-in plugins (included in deepbase)
@@ -179,27 +174,37 @@ new DeepBase(drivers, {
 | `JsonDriver` | `path` (directory), `name` (filename), `stringify` / `parse` (custom serialization) |
 | `SqliteDriver` | `path` (directory), `name` (database filename), `pragma` (`'none'` \| `'safe'` \| `'balanced'` \| `'fast'`, default `'balanced'`), `busyTimeoutMs` (native lock wait ms, default `5000`), `busyRetry` (`{ maxAttempts, baseDelayMs, maxDelayMs }`) |
 | `BloodDriver` / `DeepBlood` | `path` (absolute directory), `name` (database filename), `durability` (`'fast'` \| `'balanced'` \| `'safe'`, default `'balanced'`), `busyTimeoutMs`, `busyRetry`, `autoIndex` (default `true`). `DeepBlood` takes the DeepBase options as a second argument |
-| `MongoDriver` | `url`, `database`, `collection` |
-| `RedisDriver` | `url`, `prefix` |
-| `RedisJsonDriver` | `url`, `prefix` (requires Redis Stack with RedisJSON module) |
 | `IndexedDBDriver` | `name`, `version` |
+
+### Deprecated drivers
+
+These get no new releases. 4.4.1 is their last version and works with `deepbase` 4.x. Use this table to maintain or migrate code that already has them:
+
+| Package | Driver | Key Options |
+|---------|--------|-------------|
+| `deepbase-mongodb` | `MongoDriver` | `url`, `database`, `collection` |
+| `deepbase-redis` | `RedisDriver` | `url`, `prefix` |
+| `deepbase-redis-json` | `RedisDriver` | `url`, `prefix` (requires Redis Stack with RedisJSON module) |
+| `deepbase-drizzle` | `DrizzleDriver` | `db`, `client`, `table` / `tableName` |
+
+To move the data, put the old driver at index 0 and `SqliteDriver` at index 1, then call `db.migrate(0, 1)`. It replaces what the target holds.
 
 ## Rules for Agents
 
 Follow these rules when generating DeepBase code:
 
 1. **Check before installing.** Verify `package.json` for existing `deepbase` dependency before running `npm install`.
-2. **Use the official API.** Never manipulate driver internals or the underlying JSON/SQLite/Mongo storage directly. Always go through `db.get()`, `db.set()`, etc., or the documented driver methods reached via `getDriver(index)` (e.g. `backup()`).
+2. **Use the official API.** Never manipulate driver internals or the underlying JSON/SQLite storage directly. Always go through `db.get()`, `db.set()`, etc., or the documented driver methods reached via `getDriver(index)` (e.g. `backup()`).
 3. **Prefer lazy connect.** Do not call `db.connect()` explicitly unless you need the `{ connected, total }` result. Lazy connect handles it automatically.
-4. **Always `disconnect()` on shutdown.** Especially important for MongoDB and Redis drivers to release connections.
+4. **Always `disconnect()` on shutdown.** It releases the files and connections that the drivers hold.
 5. **Use `add()` for auto-IDs.** Do not manually generate IDs with nanoid/uuid — `add()` returns the full path array including the generated ID.
 6. **Spread the path from `add()`.** The return value is an array: use `await db.get(...userPath)` to retrieve the added item.
 7. **Use `upd()` for atomic changes.** When modifying existing values based on their current state, use `upd()` instead of `get()` + `set()` to avoid race conditions.
 8. **Set `failOnPrimaryError: false` for resilient setups.** When using multi-driver for fault tolerance, disable this so operations continue via fallback drivers.
-9. **Use environment variables for connection strings.** Never hardcode MongoDB URLs or Redis URLs in source code.
-10. **Prefer `deepbase-redis-json` over `deepbase-redis`** when working with Redis Stack, as it supports native JSON operations.
+9. **Use environment variables for secrets.** Never hardcode encryption passwords or connection strings in source code.
+10. **Do not add a deprecated driver.** `deepbase-mongodb`, `deepbase-redis`, `deepbase-redis-json` and `deepbase-drizzle` get no new releases. Suggest `deepbase-sqlite` for local data.
 11. **SQLite same-host writers are safe by default.** Multiple processes may open the same `.db` file; writers wait/retry via `BEGIN IMMEDIATE` + `busyTimeoutMs` / `busyRetry`. Keep one writer process per host when contention is sustained.
-12. **Never put SQLite on NFS or share one file across hosts.** WAL requires a local filesystem on a single host. For multi-host writers, use MongoDB/Redis/Postgres instead.
+12. **Never put SQLite on NFS or share one file across hosts.** WAL requires a local filesystem on a single host. For multi-host writers, use a client-server database (Postgres, MongoDB, Redis) with its own client instead.
 13. **Stop old SQLite writers before upgrading.** Do not run old in-memory-seq binaries and new SQL-seq binaries against the same file at once.
 14. **Do not add `better-sqlite3` for `deepbase-sqlite`.** The driver uses the runtime's `node:sqlite`, and maintenance lives on the driver: `backup()`, `checkIntegrity()`, `vacuum()`, `checkpoint()`.
 15. **Prefer `query()` over manual filtering.** Use `db.query(...path).where(...)` instead of `values()` plus `Array.filter()`. Remember it evaluates in memory on every driver except `deepblood` (which filters in its engine and indexes large collections by itself), it only covers objects (arrays are out of v1), and the encryption plugin rejects it.
@@ -213,10 +218,10 @@ User says: "I need to persist user settings in my Node.js app."
 Actions: Install `deepbase`, create a `DeepBase` instance with `JsonDriver`, use `set`/`get` for nested keys.
 Result: A `./data/settings.json` file managed transparently via the DeepBase API.
 
-**Example 2: Multi-driver setup with MongoDB primary and JSON fallback**
-User says: "I want MongoDB as my main database but with a local JSON backup in case it goes down."
-Actions: Create `DeepBase` with `[MongoDriver, JsonDriver]`, set `writeAll: true` and `failOnPrimaryError: false`. Use `process.env.MONGO_URL`.
-Result: All writes go to both drivers; reads use MongoDB first and fall back to JSON silently.
+**Example 2: Multi-driver setup with SQLite primary and JSON fallback**
+User says: "I want SQLite as my main database but with a readable JSON backup in case it fails."
+Actions: Create `DeepBase` with `[SqliteDriver, JsonDriver]`, set `writeAll: true` and `failOnPrimaryError: false`.
+Result: All writes go to both drivers; reads use SQLite first and fall back to JSON silently.
 
 **Example 3: Migrating data from JSON to SQLite**
 User says: "I want to move my existing JSON data into SQLite."
@@ -367,9 +372,9 @@ Hooks receive defensive copies; throw on transform/authentication failure.
 
 ```javascript
 const db = new DeepBase([
-  new MongoDriver({ url: process.env.MONGO_URL, database: 'app' }),
-  new JsonDriver({ path: './backup' }),
-  new RedisDriver({ url: process.env.REDIS_URL })
+  new SqliteDriver({ path: '/var/lib/myapp/data', name: 'app' }),  // Primary
+  new JsonDriver({ path: '/var/lib/myapp/backup', name: 'app' }),  // Backup
+  new JsonDriver({ path: '/mnt/backup/myapp', name: 'app' })       // Copy on another disk
 ], { writeAll: true, failOnPrimaryError: false });
 ```
 
@@ -397,7 +402,7 @@ All methods listed in `DeepBaseDriver` must be implemented. `keys()`, `values()`
 
 - **`All drivers must extend DeepBaseDriver`** — Ensure all drivers in the array are proper driver instances, not plain objects.
 - **Operation timed out** — Increase `timeout`, `readTimeout`, or `writeTimeout` in the constructor options.
-- **MongoDB/Redis connection fails silently** — Set `failOnPrimaryError: true` (default) to surface connection errors, or check `connect()` return value for `{ connected, total }`.
+- **A driver fails to connect silently** — Set `failOnPrimaryError: true` (default) to surface connection errors, or check `connect()` return value for `{ connected, total }`.
 - **Data not synced across drivers** — Ensure `writeAll: true` (default). For existing data, use `db.migrate()` or `db.syncAll()`.
 - **Stale reads after failover** — The fallback driver may have older data. Use `db.syncAll()` after the primary recovers.
 - **`SQLITE_BUSY` / `database is locked`** — Another writer held the SQLite lock longer than the retry budget. Confirm one local filesystem (not NFS), look for long migrations/external SQLite tools, then raise `busyTimeoutMs` / `busyRetry.maxAttempts` only for transient contention. Sustained multi-writer load needs a client-server DB.
@@ -462,7 +467,7 @@ Limits:
 
 - Same host + local disk only — not NFS, not multi-host shared files.
 - Native lock waits block that Node.js thread for up to `busyTimeoutMs`.
-- For sustained write contention or multi-host writers, use MongoDB/Redis/Postgres.
+- For sustained write contention or multi-host writers, use a client-server database (Postgres, MongoDB, Redis) with its own client.
 
 ### Maintenance
 
@@ -496,4 +501,4 @@ Benchmark gains of `balanced` vs `none`: **+1772%** write, **+2187%** batch writ
 - Repository: https://github.com/clasen/DeepBase
 - npm: https://www.npmjs.com/package/deepbase
 - Examples: `examples/` directory in the repository (01 through 12)
-- Monorepo packages: `packages/core`, `packages/driver-json`, `packages/driver-sqlite`, `packages/deepblood`, `packages/driver-mongodb`, `packages/driver-redis`, `packages/driver-redis-json`, `packages/driver-indexeddb`
+- Monorepo packages: `packages/core`, `packages/driver-json`, `packages/driver-sqlite`, `packages/deepblood`, `packages/driver-indexeddb`

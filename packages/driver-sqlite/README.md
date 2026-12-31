@@ -353,16 +353,16 @@ Easy to migrate between SQLite and other drivers:
 
 ```javascript
 import DeepBase from 'deepbase';
+import { JsonDriver } from 'deepbase-json';
 import SqliteDriver from 'deepbase-sqlite';
-import MongoDriver from 'deepbase-mongodb';
 
 const db = new DeepBase([
-  new SqliteDriver({ path: '/var/lib/myapp/data' }),
-  new MongoDriver({ url: 'mongodb://localhost:27017' })
+  new JsonDriver({ path: '/var/lib/myapp/data', name: 'mydb' }),
+  new SqliteDriver({ path: '/var/lib/myapp/data', name: 'mydb' })
 ]);
 
 await db.connect();
-await db.migrate(0, 1); // Migrate SQLite to MongoDB
+await db.migrate(0, 1); // Migrate JSON to SQLite
 ```
 
 ## File Structure

@@ -1,20 +1,19 @@
-// Example 2: Multi-driver with MongoDB primary and JSON backup
+// Example 2: Multi-driver with SQLite primary and JSON backup
 import DeepBase from '../packages/core/src/index.js';
 import { resolvePath } from '../packages/core/src/path.js';
 import JsonDriver from '../packages/driver-json/src/index.js';
-import MongoDriver from '../packages/driver-mongodb/src/index.js'; // deepbase-mongodb
+import SqliteDriver from '../packages/driver-sqlite/src/index.js';
 
 const dataPath = resolvePath(import.meta.url, './data');
 
 async function main() {
-  console.log('🌳 DeepBase Example 2: Multi-Driver (MongoDB + JSON)\n');
+  console.log('🌳 DeepBase Example 2: Multi-Driver (SQLite + JSON)\n');
   
-  // Create DeepBase with MongoDB primary and JSON backup
+  // Create DeepBase with SQLite primary and JSON backup
   const db = new DeepBase([
-    new MongoDriver({ 
-      url: 'mongodb://localhost:27017',
-      database: 'deepbase_example',
-      collection: 'data'
+    new SqliteDriver({ 
+      name: 'example2', 
+      path: dataPath
     }),
     new JsonDriver({ 
       name: 'backup', 
@@ -23,13 +22,13 @@ async function main() {
   ], {
     writeAll: true,           // Write to all drivers
     readFirst: true,          // Read from first available
-    failOnPrimaryError: false // Continue if MongoDB fails
+    failOnPrimaryError: false // Continue if SQLite fails
   });
   
   const result = await db.connect();
   console.log(`✅ Connected: ${result.connected}/${result.total} drivers\n`);
   
-  // Write data (goes to both MongoDB and JSON)
+  // Write data (goes to both SQLite and JSON)
   await db.set('app', 'version', '1.0.0');
   await db.set('app', 'name', 'MyApp');
   console.log('📝 Wrote to all drivers');
@@ -41,7 +40,7 @@ async function main() {
   });
   console.log('👤 Added user:', userPath);
   
-  // Read data (from first available - MongoDB)
+  // Read data (from first available - SQLite)
   const app = await db.get('app');
   const user = await db.get(...userPath);
   
@@ -49,8 +48,8 @@ async function main() {
   console.log('App:', app);
   console.log('User:', user);
   
-  // If MongoDB fails, it will read from JSON automatically
-  console.log('\n💡 Note: If MongoDB is down, data will be read from JSON backup');
+  // If SQLite fails, it will read from JSON automatically
+  console.log('\n💡 Note: If SQLite fails, data will be read from JSON backup');
   
   await db.disconnect();
   console.log('\n✅ Disconnected from all drivers');
