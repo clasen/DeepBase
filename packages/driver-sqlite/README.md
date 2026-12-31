@@ -286,7 +286,7 @@ config.lang           | "en"     | 6
 ## Performance
 
 The numbers come from `benchmarks/benchmark-sqlite-compare.js`
-(`npm run bench:sqlite-compare`): 1,000 sequential writes and reads, 100
+(`bun run bench:sqlite-compare`): 1,000 sequential writes and reads, 100
 updates and increments, 100 and 1,000 writes issued at once through
 `Promise.all`, and 500 concurrent increments. Each cell is the median of 15
 runs in separate processes, measured on 2026-11-13 on an Apple M4 Max with

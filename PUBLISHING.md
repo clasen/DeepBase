@@ -9,7 +9,7 @@ Antes de publicar, asegúrate de:
 1. ✅ Estar logueado en npm: `npm whoami`
 2. ✅ Tener permisos de publicación para los packages `deepbase*`
 3. ✅ Estar en la rama `main` y con el código actualizado
-4. ✅ Todos los tests deben pasar: `npm test`
+4. ✅ Todos los tests deben pasar: `bun run test`
 5. ✅ Tener Docker abierto y Blood 0.0.26 instalado, en macOS arm64: el script compila los binarios de `deepblood`
 
 ## Script de Publicación
@@ -27,7 +27,7 @@ Hemos creado un script automatizado que:
 ### Modo Interactivo (Recomendado)
 
 ```bash
-npm run publish
+bun run publish
 ```
 
 Esto iniciará el modo interactivo donde puedes elegir:
@@ -40,16 +40,16 @@ Esto iniciará el modo interactivo donde puedes elegir:
 
 ```bash
 # Incrementar versión patch
-npm run publish:patch
+bun run publish:patch
 
 # Incrementar versión minor
-npm run publish:minor
+bun run publish:minor
 
 # Incrementar versión major
-npm run publish:major
+bun run publish:major
 
 # Especificar versión exacta
-npm run publish 3.1.0
+bun run publish 3.1.0
 ```
 
 ### Dry Run (Simulación)
@@ -57,9 +57,9 @@ npm run publish 3.1.0
 Para probar sin publicar realmente:
 
 ```bash
-npm run publish:dry
+bun run publish:dry
 # o
-npm run publish patch --dry-run
+bun run publish patch --dry-run
 ```
 
 ## Opciones Avanzadas
@@ -67,7 +67,7 @@ npm run publish patch --dry-run
 ### Saltar Tests
 
 ```bash
-npm run publish patch --skip-tests
+bun run publish patch --skip-tests
 ```
 
 ⚠️ **No recomendado** - Úsalo solo si ya ejecutaste los tests manualmente.
@@ -75,7 +75,7 @@ npm run publish patch --skip-tests
 ### Saltar Git
 
 ```bash
-npm run publish patch --skip-git
+bun run publish patch --skip-git
 ```
 
 Útil si quieres hacer el commit y tag manualmente.
@@ -83,7 +83,7 @@ npm run publish patch --skip-git
 ### Combinar Opciones
 
 ```bash
-npm run publish 3.1.5 --skip-tests --dry-run
+bun run publish 3.1.5 --skip-tests --dry-run
 ```
 
 ## Flujo Completo de Publicación
@@ -92,12 +92,12 @@ npm run publish 3.1.5 --skip-tests --dry-run
    ```bash
    git checkout main
    git pull origin main
-   npm test
+   bun run test
    ```
 
 2. **Publicación**
    ```bash
-   npm run publish patch
+   bun run publish patch
    ```
 
 3. **Push a Git**
@@ -163,11 +163,11 @@ No tienes permisos para publicar. Contacta al owner del package.
 
 ```bash
 # Ejecuta tests individualmente para identificar el problema
-npm run test:core
-npm run test:json
-npm run test:mongodb
-npm run test:redis
-npm run test:sqlite
+bun run test:core
+bun run test:json
+bun run test:mongodb
+bun run test:redis
+bun run test:sqlite
 ```
 
 ### Revertir Cambios de Versión
@@ -175,7 +175,7 @@ npm run test:sqlite
 Si algo sale mal y necesitas revertir las versiones:
 
 ```bash
-git checkout -- package.json packages/*/package.json
+git checkout -- package.json bun.lock packages/*/package.json
 ```
 
 ### Package Ya Publicado
@@ -195,17 +195,18 @@ Si necesitas publicar manualmente por alguna razón:
 ```bash
 # 1. Actualizar versiones manualmente en cada package.json
 
-# 2. Actualizar dependencias manualmente
+# 2. Actualizar dependencias manualmente y refrescar bun.lock
+bun install --lockfile-only
 
 # 3. Ejecutar tests
-npm test
+bun run test
 
 # 4. Publicar en orden
-cd packages/core && npm publish --access public
-cd ../driver-json && npm publish --access public
-cd ../driver-mongodb && npm publish --access public
-cd ../driver-redis && npm publish --access public
-cd ../driver-sqlite && npm publish --access public
+cd packages/core && bun publish --access public
+cd ../driver-json && bun publish --access public
+cd ../driver-mongodb && bun publish --access public
+cd ../driver-redis && bun publish --access public
+cd ../driver-sqlite && bun publish --access public
 
 # 5. Commit y tag
 git add .

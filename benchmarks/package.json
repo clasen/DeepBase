@@ -11,7 +11,7 @@
     "bench:redis-json": "node benchmark-redis-json.js",
     "bench:compare": "node benchmark-compare.js",
     "bench:migration": "node benchmark-migration.js",
-    "bench:all": "npm run bench:json && npm run bench:mongodb && npm run bench:redis && npm run bench:redis-json && npm run bench:compare && npm run bench:migration"
+    "bench:all": "bun run bench:json && bun run bench:mongodb && bun run bench:redis && bun run bench:redis-json && bun run bench:compare && bun run bench:migration"
   }
 }
 

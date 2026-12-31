@@ -171,7 +171,7 @@ group itself among its siblings. The entries inside keep their order.
 Against `deepbase-sqlite`, both with the `balanced` guarantee, over collections
 of 100,000 and 1,000,000 records of eight fields. Medians of 15 and 5 runs, each
 in its own process, on an Apple M4 Max with Node.js 22.23
-(`npm run bench:blood`). Disk is blocks in use. The repeated queries have an
+(`bun run bench:blood`). Disk is blocks in use. The repeated queries have an
 [index](#automatic-indexes), and the others run too few times to get one.
 
 | Measure | sqlite, 100k | deepblood, 100k | sqlite, 1M | deepblood, 1M |
@@ -225,9 +225,9 @@ Needs Blood 0.0.26, the Node.js headers and Clang 16 or later. Linux arm64 needs
 Clang 17, because Clang 16 miscompiles the engine there.
 
 ```bash
-npm run build -w deepblood
-npm run test:engine -w deepblood
-npm test -w deepblood
+bun run --filter deepblood build
+bun run --filter deepblood test:engine
+bun run --filter deepblood test
 ```
 
 `BLOOD`, `CC` and `NODE_INCLUDE` override where the build looks for each.
@@ -235,7 +235,7 @@ npm test -w deepblood
 The released Linux binaries come from Docker, on any machine:
 
 ```bash
-npm run build:linux -w deepblood
+bun run --filter deepblood build:linux
 ```
 
 ## License

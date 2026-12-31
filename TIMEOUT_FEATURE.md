@@ -194,7 +194,7 @@ try {
 Run the timeout test suite:
 
 ```bash
-npm run test:core
+bun run test:core
 node packages/core/test/test-timeout.js
 ```
 

@@ -19,19 +19,19 @@ Script automatizado para publicar todos los packages de DeepBase en npm.
 
 ```bash
 # Modo interactivo
-npm run publish
+bun run publish
 
 # Incrementar versión patch
-npm run publish:patch
+bun run publish:patch
 
 # Incrementar versión minor  
-npm run publish:minor
+bun run publish:minor
 
 # Incrementar versión major
-npm run publish:major
+bun run publish:major
 
 # Dry run (simular sin publicar)
-npm run publish:dry
+bun run publish:dry
 ```
 
 ### Documentación Completa
@@ -48,13 +48,13 @@ Ver [PUBLISHING.md](../PUBLISHING.md) en la raíz del proyecto para documentaci�
 
 ```bash
 # Publicar versión específica
-npm run publish 3.1.0
+bun run publish 3.1.0
 
 # Simular incremento patch
-npm run publish patch --dry-run
+bun run publish patch --dry-run
 
 # Publicar sin tests (no recomendado)
-npm run publish minor --skip-tests
+bun run publish minor --skip-tests
 
 # Ver ayuda
 node scripts/publish.js --help
@@ -64,7 +64,7 @@ node scripts/publish.js --help
 
 ⚠️ **Versiones Desincronizadas**: Si algunos packages tienen versiones diferentes (ej: mongodb: 3.0.2 vs core: 3.0.0), el script mostrará una advertencia. Debes elegir una versión mayor que TODAS las existentes, o usar una versión mayor (ej: 3.0.3 o 3.1.0).
 
-⚠️ **Dry Run Modifica package.json**: El modo `--dry-run` modifica temporalmente los `package.json`. Si cancelas el proceso, puedes revertir con `git checkout -- package.json packages/*/package.json` (si tienes git inicializado).
+⚠️ **Dry Run Modifica package.json**: El modo `--dry-run` modifica temporalmente los `package.json`. Si cancelas el proceso, puedes revertir con `git checkout -- package.json bun.lock packages/*/package.json` (si tienes git inicializado).
 
 ⚠️ **Orden de Publicación**: El script publica en este orden para respetar dependencias:
 1. deepbase (core)

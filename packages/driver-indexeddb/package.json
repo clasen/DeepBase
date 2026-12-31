@@ -18,7 +18,7 @@
     "deepbase": "^4.4.1"
   },
   "scripts": {
-    "test": "echo \"IndexedDB tests need a browser: run npm run test:browser (headless Chrome) or open test/test.html over HTTP\"",
+    "test": "echo \"IndexedDB tests need a browser: run bun run test:browser (headless Chrome) or open test/test.html over HTTP\"",
     "test:browser": "node test/run-headless.js"
   },
   "repository": {

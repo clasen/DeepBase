@@ -98,9 +98,9 @@ JSON reads use the driver's in-memory cache. Both SQLite variants use the
 Commands, each executed three times:
 
 ```bash
-npm run bench:json
-npm run bench:sqlite
-npm run bench:drizzle
+bun run bench:json
+bun run bench:sqlite
+bun run bench:drizzle
 ```
 
 MongoDB and Redis were unavailable on `127.0.0.1` during this measurement, so
@@ -110,7 +110,7 @@ no fresh external-service numbers are claimed in the README.
 
 The Drizzle column was refreshed from the median of five local runs using the same operation sequence as `benchmarks/benchmark-compare.js`: 500 iterations for standard operations and 200 push/pop pairs for stack and queue.
 
-The other columns are retained from the previous repository snapshot. `npm run bench:compare` could not produce a fresh complete table because MongoDB was unavailable during this run.
+The other columns are retained from the previous repository snapshot. `bun run bench:compare` could not produce a fresh complete table because MongoDB was unavailable during this run.
 
 | Operation | JSON | SQLite | Drizzle | MongoDB | Redis | RedisJSON |
 |---|---:|---:|---:|---:|---:|---:|
@@ -143,7 +143,7 @@ Individual write results ranged from 9,651 to 13,985 ops/sec. The median is repo
 Command:
 
 ```bash
-npm run bench:drizzle
+bun run bench:drizzle
 ```
 
 One complete 1,000-iteration run produced:
@@ -229,19 +229,19 @@ These scenarios are not directly comparable to the 500-iteration cross-driver ta
 
 ```bash
 # Drizzle SQLite benchmark
-npm run bench:drizzle
+bun run bench:drizzle
 
 # Native SQLite benchmark
-npm run bench:sqlite
+bun run bench:sqlite
 
 # deepblood against native SQLite
-npm run bench:blood
+bun run bench:blood
 
 # SQLite migration-like workloads
-npm run bench:sqlite-migration-like
+bun run bench:sqlite-migration-like
 
 # Full cross-driver comparison; requires MongoDB and Redis
-npm run bench:compare
+bun run bench:compare
 ```
 
 For release decisions, run at least three repetitions on the target deployment hardware and report the median together with dataset size, pragma profile, and concurrency.

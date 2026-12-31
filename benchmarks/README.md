@@ -6,21 +6,21 @@ Comprehensive performance benchmarks for all DeepBase drivers.
 
 ```bash
 # Run all benchmarks
-npm run bench:all
+bun run bench:all
 
 # Or run the same sequence via one script (from repo root)
 node benchmarks/run-all.js
 
 # Or run individual benchmarks
-npm run bench:json        # JSON driver only
-npm run bench:mongodb     # MongoDB driver only
-npm run bench:redis       # Redis driver (vanilla) only
-npm run bench:redis-json  # Redis-JSON driver only
-npm run bench:sqlite      # SQLite (node:sqlite) driver only
-npm run bench:drizzle     # Drizzle ORM + SQLite driver only
-npm run bench:blood       # deepblood against deepbase-sqlite
-npm run bench:compare     # Compare all drivers (includes Drizzle)
-npm run bench:migration   # Migration performance
+bun run bench:json        # JSON driver only
+bun run bench:mongodb     # MongoDB driver only
+bun run bench:redis       # Redis driver (vanilla) only
+bun run bench:redis-json  # Redis-JSON driver only
+bun run bench:sqlite      # SQLite (node:sqlite) driver only
+bun run bench:drizzle     # Drizzle ORM + SQLite driver only
+bun run bench:blood       # deepblood against deepbase-sqlite
+bun run bench:compare     # Compare all drivers (includes Drizzle)
+bun run bench:migration   # Migration performance
 ```
 
 ## Prerequisites
@@ -50,15 +50,15 @@ All benchmarks now include:
 To diagnose slow write workloads similar to key migration scripts:
 
 ```bash
-npm run bench:sqlite-migration-like
+bun run bench:sqlite-migration-like
 ```
 
 Key options:
 
 ```bash
-npm run bench:sqlite-migration-like -- --profiles=104916 --write-ops=17872 --runs=2
-npm run bench:sqlite-migration-like -- --pragmas=safe,balanced,fast --concurrency=1,4,8,16
-npm run bench:sqlite-migration-like -- --full-matrix
+bun run bench:sqlite-migration-like --profiles=104916 --write-ops=17872 --runs=2
+bun run bench:sqlite-migration-like --pragmas=safe,balanced,fast --concurrency=1,4,8,16
+bun run bench:sqlite-migration-like --full-matrix
 ```
 
 How to read the output:
@@ -75,7 +75,7 @@ Measures speed, disk and memory of both drivers, with every sample in its own
 process. It needs the compiled `deepblood` binary.
 
 ```bash
-npm run bench:blood -- --sizes 1000,100000 --runs 15
+bun run bench:blood --sizes 1000,100000 --runs 15
 ```
 
 The "Goal" column holds the targets the driver was designed against. See the

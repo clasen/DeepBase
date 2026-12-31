@@ -20,10 +20,23 @@ docker start redis-stack-server-6379
 docker run -d -p 6379:6379 --name redis redis/redis-stack-server:latest
 ```
 
+### Install Dependencies
+
+```bash
+bun install
+```
+
+The Drizzle tests need the native binary of `better-sqlite3`. If your `~/.npmrc`
+sets `ignore-scripts=true`, build it once after installing:
+
+```bash
+npm rebuild better-sqlite3 --ignore-scripts=false
+```
+
 ### Run All Tests
 
 ```bash
-npm test
+bun run test
 ```
 
 This runs tests for:
@@ -36,16 +49,16 @@ This runs tests for:
 
 ```bash
 # Core only
-npm run test:core
+bun run test:core
 
 # JSON driver only
-npm run test:json
+bun run test:json
 
 # MongoDB driver only
-npm run test:mongodb
+bun run test:mongodb
 
 # Redis driver only
-npm run test:redis
+bun run test:redis
 ```
 
 ### Run Tests in Individual Packages
@@ -53,11 +66,11 @@ npm run test:redis
 ```bash
 # Core tests
 cd packages/core
-npm test
+bun run test
 
 # JSON driver tests
 cd packages/driver-json
-npm test
+bun run test
 ```
 
 The IndexedDB driver has no Node test runner: its suite is a browser page.
@@ -154,7 +167,7 @@ atomic updates, independent connection lifecycle, minimal legacy schema setup,
 bounded lock retries, and real same-host concurrency using child processes.
 
 ```bash
-npm test -w deepbase-sqlite
+bun run --filter deepbase-sqlite test
 ```
 
 ### deepblood
@@ -164,8 +177,8 @@ files and insertion order, compares random operations against `deepbase-sqlite`,
 and kills processes while they write. The engine has its own tests.
 
 ```bash
-npm test -w deepblood
-npm run test:engine -w deepblood
+bun run --filter deepblood test
+bun run --filter deepblood test:engine
 ```
 
 The first needs the compiled binary, and the second needs Blood 0.0.26. See
@@ -300,13 +313,13 @@ You can also run tests directly in each package:
 ### MongoDB
 ```bash
 cd packages/driver-mongodb
-npm test
+bun run test
 ```
 
 ### Redis
 ```bash
 cd packages/driver-redis
-npm test
+bun run test
 ```
 
 **Note**: MongoDB and Redis tests will automatically skip if the services are not available, allowing the core and JSON tests to run independently.
@@ -346,7 +359,7 @@ describe('MyDriver', function() {
 
 3. Run tests:
 ```bash
-npm test
+bun run test
 ```
 
 ## Continuous Integration
@@ -367,8 +380,9 @@ jobs:
       - uses: actions/setup-node@v3
         with:
           node-version: 18
-      - run: npm install
-      - run: npm test
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run test
 ```
 
 ## Test Best Practices
@@ -385,10 +399,10 @@ Run tests with more verbose output:
 
 ```bash
 # With stack traces
-npm test -- --reporter spec
+bun run test --reporter spec
 
 # Run specific test
-npm test -- --grep "should set and get values"
+bun run test --grep "should set and get values"
 
 # Run in watch mode (requires mocha globally)
 mocha test/test.js --watch
@@ -399,7 +413,7 @@ mocha test/test.js --watch
 To add code coverage:
 
 ```bash
-npm install --save-dev c8
+bun add -d c8
 
 # Update package.json
 "scripts": {
@@ -407,7 +421,7 @@ npm install --save-dev c8
 }
 
 # Run with coverage
-npm test
+bun run test
 ```
 
 ## Summary

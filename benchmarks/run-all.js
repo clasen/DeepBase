@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Runs all benchmark scripts in the same order as `npm run bench:all` from the monorepo root.
+ * Runs all benchmark scripts in the same order as `bun run bench:all` from the monorepo root.
  * Usage (from repo root): `node benchmarks/run-all.js`
  * Usage (from benchmarks/): `node run-all.js`
  */

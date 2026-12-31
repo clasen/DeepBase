@@ -134,16 +134,16 @@ The only difference is in:
 
 Both drivers have identical test suites and should pass all tests:
 ```bash
-npm run test:redis           # Test vanilla driver
-npm run test:redis-json      # Test RedisJSON driver
+bun run test:redis           # Test vanilla driver
+bun run test:redis-json      # Test RedisJSON driver
 ```
 
 ## Benchmarking
 
 Run benchmarks for both drivers:
 ```bash
-npm run bench:redis          # Benchmark vanilla driver
-npm run bench:redis-json     # Benchmark RedisJSON driver
+bun run bench:redis          # Benchmark vanilla driver
+bun run bench:redis-json     # Benchmark RedisJSON driver
 ```
 
 ## Bug Fixes

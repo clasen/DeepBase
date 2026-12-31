@@ -65,5 +65,5 @@ The monorepo tests use [`test/sqlite-fixture.js`](test/sqlite-fixture.js) (`crea
 Repo benchmarks build SQLite via the test fixture; your app wires whatever Drizzle dialect you use.
 
 ```bash
-npm run bench:drizzle
+bun run bench:drizzle
 ```

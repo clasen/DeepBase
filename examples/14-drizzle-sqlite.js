@@ -2,7 +2,7 @@
  * Example 14: DeepBase + Drizzle ORM + SQLite (better-sqlite3)
  *
  * You bring your own Drizzle `db` and table schema; the driver creates the table automatically.
- * Run from repo root: npm run example14
+ * Run from repo root: bun run example14
  */
 import fs from 'fs';
 import path from 'path';

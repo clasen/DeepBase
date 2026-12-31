@@ -22,33 +22,33 @@ docker run -d -p 6379:6379 --name redis-stack redis/redis-stack-server:latest
 
 ### Example 1: Simple JSON Driver
 ```bash
-npm run example1
+bun run example1
 ```
 Demonstrates basic usage with a single JSON driver.
 
 ### Example 2: Multi-Driver (MongoDB + JSON)
 ```bash
-npm run example2
+bun run example2
 ```
 Shows how to use multiple drivers with automatic fallback.
 
 ### Example 3: Migration from JSON to MongoDB
 ```bash
-npm run example3
+bun run example3
 ```
 Demonstrates migrating existing data from JSON to MongoDB.
 
 ### Example 4: Three-Tier Architecture
 ```bash
-npm run example4
+bun run example4
 ```
 Advanced setup with MongoDB (primary), JSON (backup), and Redis (cache).
 
 ### Example 14: Drizzle ORM + SQLite
 ```bash
-npm run example14
+bun run example14
 ```
-(from monorepo root) or `npm run example14` inside `examples/`. Wires `better-sqlite3` + `drizzle-orm/better-sqlite3` into `deepbase-drizzle`; the driver infers a default schema and creates the physical table automatically on `connect()`.
+(from monorepo root) or `bun run example14` inside `examples/`. Wires `better-sqlite3` + `drizzle-orm/better-sqlite3` into `deepbase-drizzle`; the driver infers a default schema and creates the physical table automatically on `connect()`.
 
 ### Example 8: Concurrency-Safe Operations
 ```bash

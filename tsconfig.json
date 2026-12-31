@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "module": "nodenext",
+    "target": "es2023",
+    "lib": ["es2023", "dom"],
+    "types": [],
+    "noEmit": true
+  },
+  "include": ["packages/*/src/**/*.d.ts"]
+}

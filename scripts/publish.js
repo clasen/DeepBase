@@ -125,6 +125,10 @@ function updateAllVersions(newVersion) {
     JSON.stringify(rootPackageJson, null, 2) + '\n'
   );
   log(`  ✓ monorepo root: ${newVersion}`, 'green');
+
+  // bun.lock records the version of every workspace package
+  exec('bun install --lockfile-only');
+  log('  ✓ bun.lock', 'green');
 }
 
 // Build output is not in git, so a release always compiles it again
@@ -134,7 +138,7 @@ function buildPackages() {
   for (const pkg of PACKAGES) {
     for (const script of pkg.build ?? []) {
       log(`\n  Running ${script} of ${pkg.name}...`, 'yellow');
-      exec(`pnpm run ${script}`, path.join(ROOT, pkg.path));
+      exec(`bun run ${script}`, path.join(ROOT, pkg.path));
       log(`  ✓ ${pkg.name} ${script} finished`, 'green');
     }
   }
@@ -146,7 +150,7 @@ function runTests() {
   for (const pkg of PACKAGES) {
     log(`\n  Testing ${pkg.name}...`, 'yellow');
     try {
-      exec('pnpm test', path.join(ROOT, pkg.path), true);
+      exec('bun run test', path.join(ROOT, pkg.path), true);
       log(`  ✓ ${pkg.name} tests passed`, 'green');
     } catch (error) {
       log(`  ✗ ${pkg.name} tests failed`, 'red');
@@ -161,8 +165,8 @@ function publishPackages(dryRun = false) {
   log('\n📦 Publishing packages...', 'cyan');
   
   const publishCmd = dryRun 
-    ? 'pnpm publish --dry-run --access public'
-    : 'pnpm publish --access public';
+    ? 'bun publish --dry-run --access public'
+    : 'bun publish --access public';
   
   for (const pkg of PACKAGES) {
     log(`\n  Publishing ${pkg.name}...`, 'yellow');
@@ -189,7 +193,6 @@ function publishPackages(dryRun = false) {
 function gitCommitPushAndTag(version) {
   log('\n📝 Creating commit, tag and pushing to git...', 'cyan');
 
-  // Stage everything: pnpm publish refuses to run on an unclean working tree
   exec('git add -A');
 
   // Commit
@@ -353,8 +356,8 @@ async function main() {
     log('  ❌ Error during publishing', 'red');
     log('═══════════════════════════════════════════════════════', 'bright');
     log(`\n${error.message}`, 'red');
-    log('\n⚠️  Versions in package.json were updated.', 'yellow');
-    log('You can revert with: git checkout -- package.json packages/*/package.json', 'yellow');
+    log('\n⚠️  Versions in package.json and bun.lock were updated.', 'yellow');
+    log('You can revert with: git checkout -- package.json bun.lock packages/*/package.json', 'yellow');
     process.exit(1);
   }
 }
@@ -365,7 +368,7 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
 🚀 DeepBase Publishing Tool
 
 Usage:
-  pnpm run publish [version] [options]
+  bun run publish [version] [options]
 
 Versions:
   patch              Increment patch version (X.Y.Z → X.Y.Z+1)
@@ -380,10 +383,10 @@ Options:
   --help, -h         Show this help
 
 Examples:
-  pnpm run publish patch              # Increment patch version
-  pnpm run publish 3.1.0              # Publish version 3.1.0
-  pnpm run publish patch --dry-run    # Simulate publishing
-  pnpm run publish                    # Interactive mode
+  bun run publish patch              # Increment patch version
+  bun run publish 3.1.0              # Publish version 3.1.0
+  bun run publish patch --dry-run    # Simulate publishing
+  bun run publish                    # Interactive mode
 
 The script:
   1. Builds the native binaries of deepblood (needs Blood, Clang and Docker running)
