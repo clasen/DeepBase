@@ -1,7 +1,6 @@
 import DeepBase from '../packages/core/src/index.js';
 import JsonDriver from '../packages/driver-json/src/index.js';
-import MongoDriver from '../packages/driver-mongodb/src/index.js';
-import RedisDriver from '../packages/driver-redis/src/index.js';
+import SqliteDriver from '../packages/driver-sqlite/src/index.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -29,7 +28,7 @@ async function benchmarkMigration(fromName, toName, fromDriver, toDriver, dataSi
     return null;
   }
 
-  // DeepBase can connect partially (e.g. JSON ok, Mongo/Redis down).
+  // DeepBase can connect partially (e.g. JSON ok, SQLite unavailable).
   // If either side of migration is unavailable, skip scenario gracefully.
   if (connectedStats.connected < connectedStats.total) {
     const unavailable = [];
@@ -95,15 +94,11 @@ async function runMigrationBenchmarks() {
   const testPath = path.join(import.meta.dirname, 'data');
   const scenarios = [
     {
-      name: 'JSON → MongoDB',
+      name: 'JSON → SQLite',
       from: 'JSON',
-      to: 'MongoDB',
+      to: 'SQLite',
       fromDriver: () => new JsonDriver({ name: 'source', path: testPath }),
-      toDriver: () => new MongoDriver({ 
-        url: 'mongodb://localhost:27017',
-        database: 'deepbase_migration',
-        collection: 'test'
-      }),
+      toDriver: () => new SqliteDriver({ name: 'target', path: testPath }),
       cleanup: () => {
         if (fs.existsSync(testPath)) {
           fs.rmSync(testPath, { recursive: true, force: true });
@@ -111,33 +106,16 @@ async function runMigrationBenchmarks() {
       }
     },
     {
-      name: 'JSON → Redis',
-      from: 'JSON',
-      to: 'Redis',
-      fromDriver: () => new JsonDriver({ name: 'source', path: testPath }),
-      toDriver: () => new RedisDriver({ 
-        url: 'redis://localhost:6379',
-        prefix: 'migration'
-      }),
+      name: 'SQLite → JSON',
+      from: 'SQLite',
+      to: 'JSON',
+      fromDriver: () => new SqliteDriver({ name: 'source', path: testPath }),
+      toDriver: () => new JsonDriver({ name: 'target', path: testPath }),
       cleanup: () => {
         if (fs.existsSync(testPath)) {
           fs.rmSync(testPath, { recursive: true, force: true });
         }
       }
-    },
-    {
-      name: 'MongoDB → Redis',
-      from: 'MongoDB',
-      to: 'Redis',
-      fromDriver: () => new MongoDriver({ 
-        url: 'mongodb://localhost:27017',
-        database: 'deepbase_migration_source',
-        collection: 'test'
-      }),
-      toDriver: () => new RedisDriver({ 
-        url: 'redis://localhost:6379',
-        prefix: 'migration'
-      })
     }
   ];
 

@@ -52,9 +52,7 @@ function getMemoryUsage() {
 
 ✅ **benchmark-json.js** - JSON driver memory profiling
 ✅ **benchmark-sqlite.js** - SQLite driver memory profiling
-✅ **benchmark-mongodb.js** - MongoDB driver memory profiling
-✅ **benchmark-redis.js** - Redis driver memory profiling
-✅ **benchmark-compare.js** - Multi-driver memory comparison
+✅ **benchmark-compare.js** - Peak RSS per driver, each one in its own process
 ✅ **benchmark-migration.js** - Migration memory tracking
 
 ## Example Output
@@ -89,53 +87,8 @@ function getMemoryUsage() {
 
 ### Driver Comparison
 
-```
-═══════════════════════════════════════════════════════════
-  MEMORY USAGE COMPARISON (MB)
-═══════════════════════════════════════════════════════════
-
-Driver         Initial RSS  Final RSS    RSS Delta   Heap Delta
-────────────────────────────────────────────────────────────────────
-Json                 110.77      123.97       13.20        10.59
-Sqlite               124.00      125.48        1.48         3.06
-Mongodb              125.89      139.58       13.69        -3.33
-Redis                139.67      140.28        0.61        -2.88
-─────────────────────────────────────────────────────────
-
-💾 Most Memory Efficient: ⚡ REDIS (0.61 MB delta)
-```
-
-## Key Findings
-
-### Memory Efficiency Ranking (500 iterations)
-
-1. **Redis** - 0.61 MB delta
-   - Most memory efficient
-   - Minimal client-side overhead
-   - Server handles data storage
-
-2. **SQLite** - 1.48 MB delta
-   - Very efficient
-   - Native module with good memory management
-   - Minimal in-process caching
-
-3. **JSON** - 13.20 MB delta
-   - Moderate memory usage
-   - In-memory cache for reads
-   - Trade-off: speed vs memory
-
-4. **MongoDB** - 13.69 MB delta
-   - Similar to JSON
-   - Connection pooling overhead
-   - Client-side buffering
-
-### Negative Heap Deltas
-
-Some benchmarks show negative heap deltas (e.g., MongoDB: -3.33 MB, Redis: -2.88 MB). This is **normal** and indicates:
-
-- **Garbage Collection**: V8 cleaned up memory during operations
-- **Efficient Memory Management**: Drivers are not leaking memory
-- **Connection Pooling**: Initial connection overhead followed by stable usage
+`benchmark-compare.js` reports the peak RSS of each driver. See the
+[latest results](../BENCHMARK_RESULTS.md#driver-comparison).
 
 ## Interpreting Memory Results
 
@@ -190,22 +143,6 @@ new SqliteDriver({
   name: 'mydb',
   options: { pragma: { journal_mode: 'WAL' } }
 });
-```
-
-### For MongoDB Driver
-```javascript
-// Limit connection pool size
-new MongoDriver({ 
-  url: 'mongodb://localhost:27017',
-  options: { maxPoolSize: 10 }  // Default is 100
-});
-```
-
-### For Redis Driver
-```javascript
-// Already optimized, but consider:
-// - Disable Redis-side persistence if used as cache only
-// - Use Redis MEMORY DOCTOR for server-side optimization
 ```
 
 ## Technical Details

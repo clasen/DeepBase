@@ -16,7 +16,7 @@ Antes de publicar, asegúrate de:
 
 Hemos creado un script automatizado que:
 
-- ✅ Actualiza las versiones en los `package.json` de los packages publicados
+- ✅ Actualiza las versiones en todos los `package.json`
 - ✅ Sincroniza las dependencias entre packages
 - ✅ Ejecuta todos los tests
 - ✅ Publica los packages en el orden correcto
@@ -123,10 +123,6 @@ El script publica los packages en este orden:
 
 Este orden asegura que las dependencias estén disponibles antes de publicar los packages que las usan.
 
-### Drivers deprecados
-
-`deepbase-drizzle`, `deepbase-mongodb`, `deepbase-redis` y `deepbase-redis-json` quedan fuera del script y se mantienen en 4.4.1. No los publiques de nuevo: una versión posterior al `npm deprecate` sale sin el aviso.
-
 ## Gestión de Versiones
 
 ### Versionado Semántico (SemVer)
@@ -141,7 +137,7 @@ Seguimos [Semantic Versioning](https://semver.org/):
 
 El script mantiene **todas las versiones sincronizadas** entre:
 - El monorepo root
-- Los packages publicados (los deprecados quedan en 4.4.1)
+- Todos los packages individuales
 - Las dependencias entre packages
 
 Por ejemplo, si publicas la versión `3.1.0`:

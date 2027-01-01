@@ -2,9 +2,6 @@
 
 Comprehensive performance benchmarks for all DeepBase drivers.
 
-The Drizzle, MongoDB, Redis and Redis-JSON drivers are
-[deprecated](../README.md#deprecated-drivers). Their benchmarks and results stay as a reference.
-
 ## Quick Start
 
 ```bash
@@ -16,29 +13,10 @@ node benchmarks/run-all.js
 
 # Or run individual benchmarks
 bun run bench:json        # JSON driver only
-bun run bench:mongodb     # MongoDB driver only
-bun run bench:redis       # Redis driver (vanilla) only
-bun run bench:redis-json  # Redis-JSON driver only
 bun run bench:sqlite      # SQLite (node:sqlite) driver only
-bun run bench:drizzle     # Drizzle ORM + SQLite driver only
 bun run bench:blood       # deepblood against deepbase-sqlite
-bun run bench:compare     # Compare all drivers (includes Drizzle)
+bun run bench:compare     # Compare JSON, SQLite and deepblood
 bun run bench:migration   # Migration performance
-```
-
-## Prerequisites
-
-For MongoDB and Redis benchmarks:
-
-```bash
-# Start MongoDB
-docker start mongodb
-
-# Start Redis (vanilla) - for deepbase-redis
-docker start redis
-
-# Start Redis Stack (with RedisJSON) - for deepbase-redis-json
-docker start redis-stack-server-6379
 ```
 
 ## What's Measured
@@ -92,30 +70,13 @@ The "Goal" column holds the targets the driver was designed against. See the
 
 ## Benchmark Results
 
-### Driver Comparison (500 iterations)
+### Driver Comparison
 
-| Operation | JSON | SQLite | Drizzle | MongoDB | Redis | RedisJSON |
-|-----------|------|--------|---------|---------|-------|-----------|
-| **Write** | ~2.7k | ~46.4k | ~13.5k | ~3.8k | ~2.8k | ~5.1k |
-| **Read** | ~719.1k | ~245.4k | ~27.5k | ~1.8k | ~4.3k | ~11.1k |
-| **Increment** | ~2.0k | ~73.5k | ~10.7k | ~4.9k | ~3.0k | ~11.3k |
-| **Update** | ~2.0k | ~69.8k | ~10.2k | ~1.2k | ~1.5k | ~3.8k |
-| **Delete** | ~2.1k | ~76.4k | ~17.3k | ~5.3k | ~1.8k | ~10.9k |
-| **Stack** | ~2.1k | ~40.9k | ~9.7k | ~2.3k | ~3.0k | ~3.9k |
-| **Queue** | ~2.1k | ~44.5k | ~9.8k | ~2.6k | ~2.5k | ~3.9k |
-
-_Results in operations per second._
-
-_Drizzle results refreshed on 2026-08-05 after the indexed descendant-range and `seq` index optimization. Values are medians from five local `balanced` runs with 500 iterations per operation and 200 push/pop operations for stack and queue._
+`bun run bench:compare` measures JSON, SQLite and deepblood with 1,000 and 10,000
+records. It needs the compiled `deepblood` binary. See the
+[latest results](../BENCHMARK_RESULTS.md#driver-comparison).
 
 ### Key Findings
-
-#### 🏆 Redis Stack
-- **Fastest** for write-heavy operations
-- **Best** for atomic operations (increment/decrement)
-- **Excellent** for high-throughput scenarios
-- ~3-4x faster than MongoDB for most operations
-- Sub-millisecond latency for individual operations
 
 #### 📁 JSON Driver
 - **Extremely fast reads** from in-memory cache
@@ -123,23 +84,6 @@ _Drizzle results refreshed on 2026-08-05 after the indexed descendant-range and 
 - Perfect for development and testing
 - Good for small to medium datasets
 - Simple deployment (no external dependencies)
-
-#### 🍃 MongoDB
-- **Balanced** performance across operations
-- Best for complex queries and aggregations
-- Excellent for production workloads
-- Built-in replication and sharding
-- Atomic operations with `$inc` operator
-
-### Migration Performance
-
-| Source → Target | 100 items | 500 items | 1000 items |
-|----------------|-----------|-----------|------------|
-| JSON → MongoDB | ~2,500 items/sec | ~2,550 items/sec | ~2,300 items/sec |
-| JSON → Redis | ~6,600 items/sec | ~6,800 items/sec | ~6,600 items/sec |
-| MongoDB → Redis | ~5,600 items/sec | ~6,000 items/sec | ~6,400 items/sec |
-
-**Note**: Migration includes nested object serialization and complex data structures.
 
 ## Detailed Benchmarks
 
@@ -166,97 +110,6 @@ Memory Usage: Shows RSS and Heap usage after each operation
 - Perfect for < 10,000 records
 - Low memory footprint
 
-### Drizzle ORM + SQLite (500 iterations)
-
-```
-Write:        13,468 ops/sec
-Read:         27,518 ops/sec
-Update:       10,196 ops/sec
-Increment:    10,742 ops/sec
-Delete:       17,346 ops/sec
-Stack:         9,657 ops/sec
-Queue:         9,839 ops/sec
-```
-
-**Characteristics:**
-- Uses the SQLite primary-key index for descendant ranges
-- Uses a covering `seq` index for sequence allocation and ordered reads
-- Results are medians from five runs with `pragma=balanced`
-- Keeps escaped `LIKE` matching on dialects without a verified binary key collation
-
-### MongoDB Driver (1000 iterations)
-
-```
-Write:        2,285 ops/sec
-Read:         1,647 ops/sec
-Update:       934 ops/sec
-Increment:    2,677 ops/sec (atomic $inc)
-Delete:       2,926 ops/sec
-Batch Write:  Parallel operations supported
-
-Memory Usage: Includes MongoDB client memory overhead
-- Tracks connection pooling memory
-- Shows driver-specific memory usage
-- Memory delta for operation sequences
-```
-
-**Characteristics:**
-- Atomic operations with MongoDB operators
-- Network latency included in measurements
-- Document-based storage
-- Scales to millions of records
-- Moderate memory footprint with connection pooling
-
-### Redis Driver (Vanilla) - 1000 iterations
-
-```
-Write:        ~5,000+ ops/sec
-Read:         ~5,000+ ops/sec
-Update:       ~3,000+ ops/sec
-Increment:    ~5,000+ ops/sec (read-modify-write)
-Delete:       ~6,000+ ops/sec
-Batch Write:  High throughput
-
-Memory Usage: Node.js client memory only
-- Server-side memory separate (Redis manages)
-- Client memory typically very low
-- Efficient for high-throughput scenarios
-```
-
-**Characteristics:**
-- In-memory storage (fast)
-- Standard Redis string operations
-- Works with any Redis installation
-- JSON serialization/deserialization
-- Network latency included
-- Optional persistence (RDB/AOF)
-- Minimal client memory footprint
-
-### Redis-JSON Driver (1000 iterations)
-
-```
-Write:        6,014 ops/sec
-Read:         6,880 ops/sec
-Update:       3,491 ops/sec
-Increment:    6,912 ops/sec (JSON.NUMINCRBY - atomic)
-Delete:       7,786 ops/sec
-Batch Write:  High throughput
-
-Memory Usage: Node.js client memory only
-- Server-side memory separate (Redis manages)
-- Client memory typically very low
-- More efficient for nested operations
-```
-
-**Characteristics:**
-- In-memory storage (fastest)
-- RedisJSON module for native JSON operations
-- Atomic JSON path operations
-- More efficient for large nested objects
-- Network latency included
-- Optional persistence (RDB/AOF)
-- Minimal client memory footprint
-
 ## Performance Tips
 
 ### For JSON Driver
@@ -265,56 +118,24 @@ Memory Usage: Node.js client memory only
 - Reads are nearly free (in-memory cache)
 - Consider for read-heavy workloads
 
-### For MongoDB Driver
-- Ideal for production workloads
-- Use indexes for frequently queried fields
-- Leverage aggregation pipeline for complex queries
-- Enable retryWrites for reliability
-- Use transactions for atomic multi-document operations
-
-### For Redis Drivers
-
-**Redis (Vanilla) Driver:**
-- Works with any Redis installation
-- Best for small to medium objects
-- Simple deployment (standard Redis)
-- Good for caching and session storage
-- Use when RedisJSON is not available
-
-**Redis-JSON Driver:**
-- Requires Redis Stack or RedisJSON module
-- Best for large nested objects
-- Atomic JSON path operations
-- More efficient for partial updates
-- Ideal for high-throughput scenarios
-- Configure persistence (AOF) for durability
-- Monitor memory usage
-- Consider as cache layer with MongoDB backend
-
 ## Multi-Driver Architecture
 
 Combine drivers for maximum performance and reliability:
 
 ```javascript
-// High-performance with redundancy
+// SQLite with a readable copy
 const db = new DeepBase([
-  new RedisDriver({ url: 'redis://...' }),    // Fast cache
-  new MongoDriver({ url: 'mongodb://...' }),  // Persistent storage
-  new JsonDriver({ path: '/var/lib/myapp/backup' })        // Local backup
+  new SqliteDriver({ path: '/var/lib/myapp/data', name: 'mydb' }), // Primary
+  new JsonDriver({ path: '/var/lib/myapp/backup', name: 'mydb' })  // Local backup
 ]);
 ```
 
-**Benefits:**
-- Redis handles 90%+ of reads (sub-ms latency)
-- MongoDB provides persistence
-- JSON provides local backup
-- Automatic failover between layers
+Reads use SQLite and fall back to JSON. Writes wait for both, so they run at the
+speed of the slowest driver.
 
 ## Benchmark Environment
 
 - **Node.js**: v18+
-- **MongoDB**: Community Server 8.0
-- **Redis**: Redis Stack 7.4
 - **Machine**: MacOS (Darwin 24.4.0)
 - **Iterations**: 500-1000 per test
 - **Data**: Complex nested objects with metadata
@@ -325,7 +146,7 @@ Create your own benchmark with memory tracking:
 
 ```javascript
 import DeepBase from 'deepbase';
-import RedisDriver from 'deepbase-redis';
+import SqliteDriver from 'deepbase-sqlite';
 
 function getMemoryUsage() {
   const used = process.memoryUsage();
@@ -335,7 +156,7 @@ function getMemoryUsage() {
   };
 }
 
-const db = new DeepBase(new RedisDriver({ url: 'redis://localhost:6379' }));
+const db = new DeepBase(new SqliteDriver({ path: '/tmp/deepbase-bench', name: 'bench' }));
 await db.connect();
 
 const memBefore = getMemoryUsage();

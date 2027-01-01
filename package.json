@@ -11,36 +11,27 @@
   "scripts": {
     "check": "bun check --no-script",
     "lint": "bun lint --no-script",
-    "test": "bun run --filter deepbase test && bun run --filter deepbase-json test && bun run --filter deepbase-mongodb test && bun run --filter deepbase-redis test && bun run --filter deepbase-redis-json test && bun run --filter deepbase-sqlite test && bun run --filter deepbase-drizzle test",
+    "test": "bun run --filter deepbase test && bun run --filter deepbase-json test && bun run --filter deepbase-sqlite test",
     "test:core": "bun run --filter deepbase test",
     "test:encryption": "cd packages/core && mocha test/encryption.js",
     "test:links": "cd packages/core && mocha test/links.js",
     "test:json": "bun run --filter deepbase-json test",
-    "test:mongodb": "bun run --filter deepbase-mongodb test",
-    "test:redis": "bun run --filter deepbase-redis test",
-    "test:redis-json": "bun run --filter deepbase-redis-json test",
     "test:sqlite": "bun run --filter deepbase-sqlite test",
     "test:blood": "bun run --filter deepblood test",
-    "test:drizzle": "bun run --filter deepbase-drizzle test",
     "bench:json": "cd benchmarks && node benchmark-json.js",
-    "bench:mongodb": "cd benchmarks && node benchmark-mongodb.js",
-    "bench:redis": "cd benchmarks && node benchmark-redis.js",
-    "bench:redis-json": "cd benchmarks && node benchmark-redis-json.js",
     "bench:sqlite": "cd benchmarks && node benchmark-sqlite.js",
-    "bench:drizzle": "cd benchmarks && node benchmark-drizzle.js",
     "bench:blood": "cd benchmarks && node benchmark-blood-compare.js",
     "bench:sqlite-compare": "cd benchmarks && node benchmark-sqlite-compare.js",
     "bench:sqlite-migration-like": "cd benchmarks && node benchmark-sqlite-migration-like.js",
     "bench:compare": "cd benchmarks && node benchmark-compare.js",
     "bench:migration": "cd benchmarks && node benchmark-migration.js",
     "bench:run-all": "cd benchmarks && node run-all.js",
-    "bench:all": "bun run bench:json && bun run bench:mongodb && bun run bench:redis && bun run bench:redis-json && bun run bench:sqlite && bun run bench:drizzle && bun run bench:compare && bun run bench:migration",
+    "bench:all": "bun run bench:json && bun run bench:sqlite && bun run bench:compare && bun run bench:migration",
     "example1": "cd examples && node 01-simple-json.js",
     "example2": "cd examples && node 02-multi-driver.js",
     "example3": "cd examples && node 03-migration.js",
     "example4": "cd examples && node 04-three-tier.js",
     "example5": "cd examples && node 05-sqlite.js",
-    "example14": "cd examples && node 14-drizzle-sqlite.js",
     "publish": "node scripts/publish.js",
     "publish:patch": "node scripts/publish.js patch",
     "publish:minor": "node scripts/publish.js minor",
@@ -52,8 +43,6 @@
     "database",
     "persistence",
     "multi-driver",
-    "mongodb",
-    "redis",
     "json"
   ],
   "author": "Martin Clasen",
@@ -62,12 +51,6 @@
     "type": "git",
     "url": "git+https://github.com/clasen/DeepBase.git"
   },
-  "devDependencies": {
-    "better-sqlite3": "^11.10.0"
-  },
-  "trustedDependencies": [
-    "better-sqlite3"
-  ],
   "overrides": {
     "mocha": {
       "glob": "^14.0.6",

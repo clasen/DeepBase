@@ -4,11 +4,11 @@ Este directorio contiene scripts para gestionar la publicación de packages.
 
 ## publish.js
 
-Script automatizado para publicar los packages de DeepBase en npm, sin los [drivers deprecados](../PUBLISHING.md#drivers-deprecados).
+Script automatizado para publicar todos los packages de DeepBase en npm.
 
 ### Características
 
-✅ Actualiza versiones en los `package.json` de los packages publicados  
+✅ Actualiza versiones en todos los `package.json`  
 ✅ Sincroniza dependencias entre packages  
 ✅ Ejecuta tests antes de publicar  
 ✅ Publica en el orden correcto  

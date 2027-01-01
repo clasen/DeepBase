@@ -23,7 +23,7 @@ DeepBase is split into modular packages:
 - **`deepbase-json`** - JSON filesystem driver (no external DB dependencies!)
 - **`deepbase-sqlite`** - SQLite driver (embedded database, ACID compliant)
 
-`deepbase-drizzle`, `deepbase-mongodb`, `deepbase-redis` and `deepbase-redis-json` are [deprecated](#deprecated-drivers).
+`deepbase-drizzle`, `deepbase-mongodb`, `deepbase-redis` and `deepbase-redis-json` [ended with 4.x](#deprecated-drivers).
 
 ## 🚀 Quick Start
 
@@ -372,15 +372,18 @@ No external dependencies required - embedded database!
 
 ### Deprecated drivers
 
-These drivers get no new releases. Version 4.4.1 is the last one and works with
-`deepbase` 4.x:
+`deepbase-drizzle`, `deepbase-mongodb`, `deepbase-redis` and `deepbase-redis-json`
+are not part of DeepBase 5. Version 4.4.1 is the last one of each and needs
+`deepbase` 4.x. Their code and documentation stay in the
+[`v4.4.1` tag](https://github.com/clasen/DeepBase/tree/v4.4.1/packages).
 
-- [`deepbase-drizzle`](https://github.com/clasen/DeepBase/blob/main/packages/driver-drizzle/README.md)
-- [`deepbase-mongodb`](https://github.com/clasen/DeepBase/blob/main/packages/driver-mongodb/README.md)
-- [`deepbase-redis`](https://github.com/clasen/DeepBase/blob/main/packages/driver-redis/README.md)
-- [`deepbase-redis-json`](https://github.com/clasen/DeepBase/blob/main/packages/driver-redis-json/README.md)
+To move the data to SQLite, install the 4.x packages:
 
-To move the data to SQLite, load both drivers and [migrate](#-migration-between-drivers):
+```bash
+npm install deepbase@4 deepbase-sqlite@4 deepbase-mongodb@4
+```
+
+Then load both drivers and [migrate](#-migration-between-drivers):
 
 ```javascript
 import DeepBase from 'deepbase';
@@ -394,6 +397,13 @@ const db = new DeepBase([
 
 const { migrated, errors } = await db.migrate(0, 1); // Replaces what the target holds
 await db.disconnect();
+```
+
+Remove the old driver and upgrade the rest together. The file needs no changes:
+
+```bash
+npm uninstall deepbase-mongodb
+npm install deepbase@5 deepbase-sqlite@5
 ```
 
 SQLite and `deepblood` files belong to one machine. If several servers write the
@@ -546,17 +556,37 @@ MIT License - Copyright (c) Martin Clasen
 
 ## 📊 Performance
 
-DeepBase v3.8.4 local benchmark medians (three runs on 2026-08-06,
-1,000 sequential writes and reads per run):
+### Driver comparison
 
-- 📁 **JSON**: ~597,000 cached reads/sec and ~1,500 persisted writes/sec
-- 🗃️ **SQLite** (`balanced`): ~236,000 reads/sec and ~49,100 writes/sec
-- 🏗️ **Drizzle + SQLite** (`balanced`): ~23,700 reads/sec and ~10,800 writes/sec
+Each driver holds 10,000 records with nested fields and runs the same operations with its default
+options. Median of 7 runs on an Apple M4 Max with Node.js 22, measured on
+2026-12-31:
 
-MongoDB and Redis were not available in this measurement environment, so their
-older results are not presented as current. See the
-[Benchmark Results](https://github.com/clasen/DeepBase/blob/main/BENCHMARK_RESULTS.md)
-for the full methodology, detailed operations, environment, and reproduction
-commands. Results vary by hardware, dataset, durability settings, and workload.
+| Operations per second | JSON | SQLite | deepblood |
+|---|---:|---:|---:|
+| Sequential write | 130 | 52,000 | 125,000 |
+| Concurrent write | 130 | 178,000 | 545,000 |
+| Sequential read | 607,000 | 99,800 | 395,000 |
+| Increment | 130 | 66,700 | 176,000 |
+| Update | 130 | 27,800 | 124,000 |
+| Delete | 120 | 69,200 | 196,000 |
+| Queue (`add()` + `shift()`) | 130 | 35,000 | 112,000 |
+| `query().where()` | 82 | 20 | 230 |
+| Peak memory | 131 MB | 203 MB | 112 MB |
+
+- **JSON** keeps the data in memory, so it reads fastest. Every write saves the
+  whole file, so writes slow down as the data grows: about 1,000/s with 1,000
+  records and 130/s with 10,000.
+- **SQLite** keeps its write speed as the data grows and runs wherever Node.js
+  22.16+ or Bun does.
+- **deepblood** is the fastest at writing and querying. It is experimental and
+  covers macOS arm64 and glibc Linux. After a few repeated queries it also builds
+  [indexes](https://github.com/clasen/DeepBase/blob/main/packages/deepblood/README.md#automatic-indexes).
+
+IndexedDB runs in the browser, so it is not in the table. Run
+`bun run bench:compare` to repeat the measurement.
+
+See the [Benchmark Results](https://github.com/clasen/DeepBase/blob/main/BENCHMARK_RESULTS.md)
+for more measurements. Results vary by hardware, dataset, durability settings, and workload.
 
 For more information, visit [GitHub](https://github.com/clasen/DeepBase)

@@ -1,300 +1,143 @@
+/**
+ * Compares the drivers that run on Node.js with the same operations.
+ * Every sample runs in its own process, and the table shows the median.
+ *
+ *   node benchmark-compare.js [--records 1000,10000] [--runs 7]
+ */
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import DeepBase from '../packages/core/src/index.js';
-import JsonDriver from '../packages/driver-json/src/index.js';
-import SqliteDriver from '../packages/driver-sqlite/src/index.js';
-import { createSqliteDrizzleDriver } from '../packages/driver-drizzle/test/sqlite-fixture.js';
-import MongoDriver from '../packages/driver-mongodb/src/index.js';
-import RedisDriver from '../packages/driver-redis/src/index.js';
-import RedisJsonDriver from '../packages/driver-redis-json/src/index.js';
-import fs from 'fs';
-import path from 'path';
 
-const ITERATIONS = 500;
-const QUEUE_STACK_ITERATIONS = 200;
+const READS = 10_000;
+const QUERIES = 5;
 
-function getMemoryUsage() {
-  const used = process.memoryUsage();
-  return {
-    rss: (used.rss / 1024 / 1024).toFixed(2),
-    heapTotal: (used.heapTotal / 1024 / 1024).toFixed(2),
-    heapUsed: (used.heapUsed / 1024 / 1024).toFixed(2),
-    external: (used.external / 1024 / 1024).toFixed(2)
-  };
+// JsonDriver rewrites its file on every write, so it gets fewer operations
+const DRIVERS = {
+  json: { label: 'JSON', operations: 100, load: async () => (await import('../packages/driver-json/src/index.js')).JsonDriver },
+  sqlite: { label: 'SQLite', operations: 1000, load: async () => (await import('../packages/driver-sqlite/src/index.js')).SqliteDriver },
+  deepblood: { label: 'deepblood', operations: 1000, load: async () => (await import('../packages/deepblood/src/index.js')).BloodDriver },
+};
+
+const MEASURES = {
+  write: 'Sequential write',
+  concurrentWrite: 'Concurrent write',
+  read: 'Sequential read',
+  increment: 'Increment',
+  update: 'Update',
+  delete: 'Delete',
+  queue: 'Queue (add + shift)',
+  query: 'query().where()',
+  memory: 'Peak RSS (MB)',
+};
+
+const record = (i) => ({ id: i, name: `Item ${i}`, group: i % 100, tags: ['a', 'b'], meta: { version: 1 } });
+
+async function measure(count, operation) {
+  const start = performance.now();
+  await operation();
+  return count / ((performance.now() - start) / 1000);
 }
 
-async function benchmarkDriver(name, driver, cleanup) {
+async function sample(driverName, records, dir) {
+  const { operations, load } = DRIVERS[driverName];
+  const Driver = await load();
+  const db = new DeepBase(new Driver({ path: dir, name: 'compare' }));
+  await db.connect();
+  const items = {};
+  for (let i = 0; i < records; i++) items[`item_${i}`] = record(i);
+  await db.set('items', items);
+  await db.set('counter', 0);
+  // The first nested write splits the loaded object into records, once
+  await db.set('items', 'warmup', record(0));
+  await db.del('items', 'warmup');
+
+  const existing = (i) => `item_${(i * 7919) % records}`;
   const results = {};
-  
-  // Memory before connection
-  const memoryBefore = getMemoryUsage();
-  
-  const db = new DeepBase(driver);
-  try {
-    await db.connect();
-  } catch (error) {
-    console.log(`   ⚠️  ${name}: Not available (${error.message})`);
-    return null;
-  }
 
-  // Clear data
-  await db.del();
+  results.write = await measure(operations, async () => {
+    for (let i = 0; i < operations; i++) await db.set('items', `new_${i}`, record(i));
+  });
+  results.concurrentWrite = await measure(operations, () => Promise.all(
+    Array.from({ length: operations }, (_, i) => db.set('items', `burst_${i}`, record(i)))
+  ));
+  results.read = await measure(READS, async () => {
+    for (let i = 0; i < READS; i++) await db.get('items', existing(i));
+  });
+  results.increment = await measure(operations, async () => {
+    for (let i = 0; i < operations; i++) await db.inc('counter', 1);
+  });
+  results.update = await measure(operations, async () => {
+    for (let i = 0; i < operations; i++) await db.upd('items', existing(i), (v) => ({ ...v, updated: true }));
+  });
+  results.delete = await measure(operations, async () => {
+    for (let i = 0; i < operations; i++) await db.del('items', `new_${i}`);
+  });
+  results.queue = await measure(operations * 2, async () => {
+    for (let i = 0; i < operations; i++) await db.add('queue', { id: i });
+    for (let i = 0; i < operations; i++) await db.shift('queue');
+  });
+  results.query = await measure(QUERIES, async () => {
+    for (let i = 0; i < QUERIES; i++) await db.query('items').where('group', '=', i).toArray();
+  });
 
-  // Write test
-  const writeStart = performance.now();
-  for (let i = 0; i < ITERATIONS; i++) {
-    await db.set('items', `item_${i}`, { id: i, value: `value_${i}` });
-  }
-  results.write = ITERATIONS / ((performance.now() - writeStart) / 1000);
-
-  // Read test
-  const readStart = performance.now();
-  for (let i = 0; i < ITERATIONS; i++) {
-    await db.get('items', `item_${i}`);
-  }
-  results.read = ITERATIONS / ((performance.now() - readStart) / 1000);
-
-  // Increment test
-  await db.set('counter', 'value', 0);
-  const incStart = performance.now();
-  for (let i = 0; i < 100; i++) {
-    await db.inc('counter', 'value', 1);
-  }
-  results.increment = 100 / ((performance.now() - incStart) / 1000);
-
-  // Update test
-  const updateStart = performance.now();
-  for (let i = 0; i < 100; i++) {
-    await db.upd('items', `item_${i}`, v => ({ ...v, updated: true }));
-  }
-  results.update = 100 / ((performance.now() - updateStart) / 1000);
-
-  // Delete test
-  const delStart = performance.now();
-  for (let i = 0; i < 100; i++) {
-    await db.del('items', `item_${i}`);
-  }
-  results.delete = 100 / ((performance.now() - delStart) / 1000);
-
-  // Stack test (add + pop)
-  await db.del('stack');
-  const stackStart = performance.now();
-  for (let i = 0; i < QUEUE_STACK_ITERATIONS; i++) {
-    await db.add('stack', { id: i });
-  }
-  for (let i = 0; i < QUEUE_STACK_ITERATIONS; i++) {
-    await db.pop('stack');
-  }
-  results.stack = (QUEUE_STACK_ITERATIONS * 2) / ((performance.now() - stackStart) / 1000);
-
-  // Queue test (add + shift)
-  await db.del('queue');
-  const queueStart = performance.now();
-  for (let i = 0; i < QUEUE_STACK_ITERATIONS; i++) {
-    await db.add('queue', { id: i });
-  }
-  for (let i = 0; i < QUEUE_STACK_ITERATIONS; i++) {
-    await db.shift('queue');
-  }
-  results.queue = (QUEUE_STACK_ITERATIONS * 2) / ((performance.now() - queueStart) / 1000);
-
-  // Memory after all operations
-  const memoryAfter = getMemoryUsage();
-  results.memory = {
-    before: memoryBefore,
-    after: memoryAfter,
-    rssDelta: (parseFloat(memoryAfter.rss) - parseFloat(memoryBefore.rss)).toFixed(2),
-    heapDelta: (parseFloat(memoryAfter.heapUsed) - parseFloat(memoryBefore.heapUsed)).toFixed(2)
-  };
-
+  if (await db.get('counter') !== operations) throw new Error(`${driverName}: wrong counter`);
+  if (await db.query('items').count() !== records + operations) throw new Error(`${driverName}: wrong record count`);
+  results.memory = process.resourceUsage().maxRSS / 1024;
   await db.disconnect();
-  if (cleanup) cleanup();
-
   return results;
 }
 
-async function runComparison() {
-  console.log('\n═══════════════════════════════════════════════════════════');
-  console.log('  DeepBase - Driver Performance Comparison');
-  console.log('═══════════════════════════════════════════════════════════\n');
-  console.log(`Running ${ITERATIONS} iterations per test...\n`);
-
-  const results = {};
-
-  // Test JSON Driver
-  console.log('🔧 Testing JSON Driver...');
-  const testPath = path.join(import.meta.dirname, 'data');
-  results.json = await benchmarkDriver(
-    'JSON',
-    new JsonDriver({ name: 'compare', path: testPath }),
-    () => {
-      if (fs.existsSync(testPath)) {
-        fs.rmSync(testPath, { recursive: true, force: true });
-      }
-    }
-  );
-  if (results.json) console.log('   ✓ Complete\n');
-
-  // Test SQLite Driver
-  console.log('🗄️  Testing SQLite Driver...');
-  const sqlitePath = path.join(import.meta.dirname, 'data-sqlite');
-  results.sqlite = await benchmarkDriver(
-    'SQLite',
-    new SqliteDriver({ name: 'compare', path: sqlitePath }),
-    () => {
-      if (fs.existsSync(sqlitePath)) {
-        fs.rmSync(sqlitePath, { recursive: true, force: true });
-      }
-    }
-  );
-  if (results.sqlite) console.log('   ✓ Complete\n');
-
-  // Test Drizzle ORM (SQLite) Driver
-  console.log('🧊 Testing Drizzle ORM (SQLite) Driver...');
-  const drizzlePath = path.join(import.meta.dirname, 'data-drizzle');
-  results.drizzle = await benchmarkDriver(
-    'Drizzle',
-    createSqliteDrizzleDriver({ name: 'compare', path: drizzlePath, pragma: 'balanced' }),
-    () => {
-      if (fs.existsSync(drizzlePath)) {
-        fs.rmSync(drizzlePath, { recursive: true, force: true });
-      }
-    }
-  );
-  if (results.drizzle) console.log('   ✓ Complete\n');
-
-  // Test MongoDB Driver
-  console.log('🍃 Testing MongoDB Driver...');
-  results.mongodb = await benchmarkDriver(
-    'MongoDB',
-    new MongoDriver({ 
-      url: 'mongodb://localhost:27017',
-      database: 'deepbase_compare',
-      collection: 'test'
-    })
-  );
-  if (results.mongodb) console.log('   ✓ Complete\n');
-
-  // Test Redis Driver
-  console.log('⚡ Testing Redis Driver...');
-  results.redis = await benchmarkDriver(
-    'Redis',
-    new RedisDriver({ 
-      url: 'redis://localhost:6379',
-      prefix: 'compare'
-    })
-  );
-  if (results.redis) console.log('   ✓ Complete\n');
-
-  // Test Redis JSON Driver
-  console.log('📊 Testing Redis JSON Driver...');
-  results.redisjson = await benchmarkDriver(
-    'RedisJSON',
-    new RedisJsonDriver({ 
-      url: 'redis://localhost:6379',
-      prefix: 'compare_json'
-    })
-  );
-  if (results.redisjson) console.log('   ✓ Complete\n');
-
-  // Display Results
-  console.log('═══════════════════════════════════════════════════════════');
-  console.log('  COMPARISON RESULTS (ops/sec)');
-  console.log('═══════════════════════════════════════════════════════════\n');
-
-  const operations = ['write', 'read', 'increment', 'update', 'delete', 'stack', 'queue'];
-  const drivers = ['json', 'sqlite', 'drizzle', 'mongodb', 'redis', 'redisjson'];
-
-  const driverLabel = (d) =>
-    ({ json: 'JSON', sqlite: 'SQLite', drizzle: 'Drizzle', mongodb: 'MongoDB', redis: 'Redis', redisjson: 'RedisJSON' }[d]);
-
-  // Print header
-  console.log('Operation      JSON         SQLite       Drizzle      MongoDB      Redis        RedisJSON');
-  console.log('────────────────────────────────────────────────────────────────────────────────────────────────────────');
-
-  for (const op of operations) {
-    const opName = op.charAt(0).toUpperCase() + op.slice(1);
-    let line = opName.padEnd(15);
-    
-    for (const driver of drivers) {
-      if (results[driver] && results[driver][op]) {
-        line += results[driver][op].toFixed(2).padStart(12);
-      } else {
-        line += 'N/A'.padStart(12);
-      }
-    }
-    console.log(line);
+function runSample(driverName, records) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deepbase-compare-'));
+  try {
+    const child = spawnSync(process.execPath, [
+      '--no-warnings', fileURLToPath(import.meta.url), '--sample', driverName, '--records', String(records), '--dir', dir,
+    ], { encoding: 'utf8' });
+    if (child.status !== 0) throw new Error(`${driverName} failed:\n${child.stderr}`);
+    return JSON.parse(child.stdout);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
-
-  console.log('─────────────────────────────────────────────────────────');
-
-  // Calculate and display winner for each operation
-  console.log('\n🏆 Performance Winners:\n');
-  for (const op of operations) {
-    let fastest = null;
-    let fastestOps = 0;
-    
-    for (const driver of drivers) {
-      if (results[driver] && results[driver][op] > fastestOps) {
-        fastest = driver;
-        fastestOps = results[driver][op];
-      }
-    }
-    
-    if (fastest) {
-      const emoji = fastest === 'json' ? '📁' :
-                    fastest === 'sqlite' ? '🗄️' :
-                    fastest === 'drizzle' ? '🧊' :
-                    fastest === 'mongodb' ? '🍃' :
-                    fastest === 'redis' ? '⚡' : '📊';
-      console.log(`   ${emoji} ${op.toUpperCase().padEnd(12)} → ${fastest.toUpperCase()} (${fastestOps.toFixed(2)} ops/sec)`);
-    }
-  }
-
-  // Memory comparison table
-  console.log('\n═══════════════════════════════════════════════════════════');
-  console.log('  MEMORY USAGE COMPARISON (MB)');
-  console.log('═══════════════════════════════════════════════════════════\n');
-  console.log('Driver         Initial RSS  Final RSS    RSS Delta   Heap Delta');
-  console.log('────────────────────────────────────────────────────────────────────');
-  
-  for (const driver of drivers) {
-    if (results[driver] && results[driver].memory) {
-      const driverName = driverLabel(driver);
-      const mem = results[driver].memory;
-      let line = driverName.padEnd(15);
-      line += mem.before.rss.padStart(12);
-      line += mem.after.rss.padStart(12);
-      line += mem.rssDelta.padStart(12);
-      line += mem.heapDelta.padStart(13);
-      console.log(line);
-    }
-  }
-
-  console.log('─────────────────────────────────────────────────────────');
-  
-  // Find most memory efficient
-  let mostEfficient = null;
-  let lowestDelta = Infinity;
-  for (const driver of drivers) {
-    if (results[driver] && results[driver].memory) {
-      const delta = parseFloat(results[driver].memory.rssDelta);
-      if (delta < lowestDelta) {
-        lowestDelta = delta;
-        mostEfficient = driver;
-      }
-    }
-  }
-  
-  if (mostEfficient) {
-    const emoji = mostEfficient === 'json' ? '📁' :
-                  mostEfficient === 'sqlite' ? '🗄️' :
-                  mostEfficient === 'drizzle' ? '🧊' :
-                  mostEfficient === 'mongodb' ? '🍃' :
-                  mostEfficient === 'redis' ? '⚡' : '📊';
-    console.log(`\n💾 Most Memory Efficient: ${emoji} ${mostEfficient.toUpperCase()} (${lowestDelta.toFixed(2)} MB delta)\n`);
-  }
-
-  console.log('═══════════════════════════════════════════════════════════\n');
 }
 
-runComparison().catch(console.error);
+const median = (values) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)];
+const format = (value) => value >= 100 ? Math.round(value).toLocaleString('en-US') : value.toFixed(1);
 
+function compare(records, runs) {
+  const names = Object.keys(DRIVERS);
+  const samples = Object.fromEntries(names.map((name) => [name, []]));
+  for (let run = 0; run < runs; run++) {
+    // Rotate the order so that no driver always runs first
+    for (let i = 0; i < names.length; i++) {
+      const name = names[(run + i) % names.length];
+      samples[name].push(runSample(name, records));
+    }
+  }
+
+  console.log(`\n${records.toLocaleString('en-US')} records, median of ${runs} runs, operations per second\n`);
+  console.log(`| Operation | ${names.map((name) => DRIVERS[name].label).join(' | ')} |`);
+  console.log(`|---|${names.map(() => '---:').join('|')}|`);
+  for (const [key, label] of Object.entries(MEASURES)) {
+    const cells = names.map((name) => format(median(samples[name].map((s) => s[key]))));
+    console.log(`| ${label} | ${cells.join(' | ')} |`);
+  }
+}
+
+const { values } = parseArgs({
+  options: {
+    records: { type: 'string', default: '1000,10000' },
+    runs: { type: 'string', default: '7' },
+    sample: { type: 'string' },
+    dir: { type: 'string' },
+  },
+});
+
+if (values.sample) {
+  console.log(JSON.stringify(await sample(values.sample, Number(values.records), values.dir)));
+} else {
+  for (const records of values.records.split(',')) compare(Number(records), Number(values.runs));
+}

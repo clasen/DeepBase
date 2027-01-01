@@ -2,14 +2,6 @@
 
 This folder contains examples demonstrating the DeepBase multi-driver system.
 
-## Prerequisites
-
-Only `07-redis.js` needs a server. It uses the deprecated `deepbase-redis` driver:
-
-```bash
-docker run -d -p 6379:6379 --name redis redis:latest
-```
-
 ## Running Examples
 
 ### Example 1: Simple JSON Driver
@@ -35,12 +27,6 @@ Demonstrates migrating existing data from JSON to SQLite.
 bun run example4
 ```
 Advanced setup with SQLite (primary), a JSON backup, and a second JSON copy meant for another disk.
-
-### Example 14: Drizzle ORM + SQLite (deprecated driver)
-```bash
-bun run example14
-```
-(from monorepo root) or `bun run example14` inside `examples/`. Wires `better-sqlite3` + `drizzle-orm/better-sqlite3` into `deepbase-drizzle`; the driver infers a default schema and creates the physical table automatically on `connect()`.
 
 ### Example 8: Concurrency-Safe Operations
 ```bash

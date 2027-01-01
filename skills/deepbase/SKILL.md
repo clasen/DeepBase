@@ -43,8 +43,10 @@ Check `package.json` first — avoid reinstalling if `deepbase` is already liste
 
 ```javascript
 import DeepBase from 'deepbase';
+import { resolvePath } from 'deepbase/path';
 
-const db = new DeepBase({ path: './data', name: 'app' });
+// path must be absolute: resolvePath() anchors it to this module
+const db = new DeepBase({ path: resolvePath(import.meta.url, './data'), name: 'app' });
 // No need to call connect() — lazy connect handles it automatically
 
 await db.set('config', 'theme', 'dark');
@@ -171,14 +173,14 @@ new DeepBase(drivers, {
 
 | Driver | Key Options |
 |--------|-------------|
-| `JsonDriver` | `path` (directory), `name` (filename), `stringify` / `parse` (custom serialization) |
-| `SqliteDriver` | `path` (directory), `name` (database filename), `pragma` (`'none'` \| `'safe'` \| `'balanced'` \| `'fast'`, default `'balanced'`), `busyTimeoutMs` (native lock wait ms, default `5000`), `busyRetry` (`{ maxAttempts, baseDelayMs, maxDelayMs }`) |
+| `JsonDriver` | `path` (absolute directory), `name` (filename), `stringify` / `parse` (custom serialization) |
+| `SqliteDriver` | `path` (absolute directory), `name` (database filename), `pragma` (`'none'` \| `'safe'` \| `'balanced'` \| `'fast'`, default `'balanced'`), `busyTimeoutMs` (native lock wait ms, default `5000`), `busyRetry` (`{ maxAttempts, baseDelayMs, maxDelayMs }`) |
 | `BloodDriver` / `DeepBlood` | `path` (absolute directory), `name` (database filename), `durability` (`'fast'` \| `'balanced'` \| `'safe'`, default `'balanced'`), `busyTimeoutMs`, `busyRetry`, `autoIndex` (default `true`). `DeepBlood` takes the DeepBase options as a second argument |
 | `IndexedDBDriver` | `name`, `version` |
 
 ### Deprecated drivers
 
-These get no new releases. 4.4.1 is their last version and works with `deepbase` 4.x. Use this table to maintain or migrate code that already has them:
+These are not part of DeepBase 5. 4.4.1 is their last version and needs `deepbase` 4.x. Use this table to maintain or migrate code that already has them:
 
 | Package | Driver | Key Options |
 |---------|--------|-------------|
@@ -187,7 +189,7 @@ These get no new releases. 4.4.1 is their last version and works with `deepbase`
 | `deepbase-redis-json` | `RedisDriver` | `url`, `prefix` (requires Redis Stack with RedisJSON module) |
 | `deepbase-drizzle` | `DrizzleDriver` | `db`, `client`, `table` / `tableName` |
 
-To move the data, put the old driver at index 0 and `SqliteDriver` at index 1, then call `db.migrate(0, 1)`. It replaces what the target holds.
+To move the data, stay on 4.x (`deepbase@4 deepbase-sqlite@4`), put the old driver at index 0 and `SqliteDriver` at index 1, then call `db.migrate(0, 1)`. It replaces what the target holds. Afterwards remove the old driver and upgrade every `deepbase*` package to 5 together; the SQLite file needs no changes.
 
 ## Rules for Agents
 
@@ -202,7 +204,7 @@ Follow these rules when generating DeepBase code:
 7. **Use `upd()` for atomic changes.** When modifying existing values based on their current state, use `upd()` instead of `get()` + `set()` to avoid race conditions.
 8. **Set `failOnPrimaryError: false` for resilient setups.** When using multi-driver for fault tolerance, disable this so operations continue via fallback drivers.
 9. **Use environment variables for secrets.** Never hardcode encryption passwords or connection strings in source code.
-10. **Do not add a deprecated driver.** `deepbase-mongodb`, `deepbase-redis`, `deepbase-redis-json` and `deepbase-drizzle` get no new releases. Suggest `deepbase-sqlite` for local data.
+10. **Do not add a deprecated driver.** `deepbase-mongodb`, `deepbase-redis`, `deepbase-redis-json` and `deepbase-drizzle` do not work with DeepBase 5. Suggest `deepbase-sqlite` for local data.
 11. **SQLite same-host writers are safe by default.** Multiple processes may open the same `.db` file; writers wait/retry via `BEGIN IMMEDIATE` + `busyTimeoutMs` / `busyRetry`. Keep one writer process per host when contention is sustained.
 12. **Never put SQLite on NFS or share one file across hosts.** WAL requires a local filesystem on a single host. For multi-host writers, use a client-server database (Postgres, MongoDB, Redis) with its own client instead.
 13. **Stop old SQLite writers before upgrading.** Do not run old in-memory-seq binaries and new SQL-seq binaries against the same file at once.
@@ -330,11 +332,13 @@ const first = await db.shift('queue'); // Remove and return first item
 ### Custom JSON serialization (circular references)
 
 ```javascript
+import DeepBase from 'deepbase';
+import { resolvePath } from 'deepbase/path';
 import { JsonDriver } from 'deepbase-json';
 import { stringify, parse } from 'flatted';
 
 const db = new DeepBase(new JsonDriver({
-  path: './data',
+  path: resolvePath(import.meta.url, './data'),
   name: 'circular',
   stringify,
   parse
@@ -359,6 +363,8 @@ const transform = (value, path, secretFn) => {
 };
 
 const db = new DeepBase(new JsonDriver({
+  path: resolvePath(import.meta.url, './data'),
+  name: 'secrets',
   encodeForMemory: (value, path) => transform(value, path, seal),
   decodeFromMemory: (value, path) => transform(value, path, unseal)
 }));
@@ -426,15 +432,17 @@ All methods listed in `DeepBaseDriver` must be implemented. `keys()`, `values()`
 Lock waiting is configured separately via `busyTimeoutMs` (also applies to `pragma: 'none'`).
 
 ```javascript
+const dataPath = resolvePath(import.meta.url, './data');
+
 // Default (balanced) — just omit pragma
-new SqliteDriver({ path: './data', name: 'app' })
+new SqliteDriver({ path: dataPath, name: 'app' })
 
 // Explicit mode
-new SqliteDriver({ path: './data', name: 'app', pragma: 'fast' })
+new SqliteDriver({ path: dataPath, name: 'app', pragma: 'fast' })
 
 // Tune transient same-host writer contention
 new SqliteDriver({
-  path: './data',
+  path: dataPath,
   name: 'app',
   busyTimeoutMs: 5000,
   busyRetry: { maxAttempts: 2, baseDelayMs: 25, maxDelayMs: 250 },
@@ -458,7 +466,7 @@ Reads can proceed while another process writes (WAL). SQLite still allows **only
 
 ```javascript
 // Process A and Process B may both open the same file safely on one host
-const db = new DeepBase(new SqliteDriver({ path: './data', name: 'app' }));
+const db = new DeepBase(new SqliteDriver({ path: dataPath, name: 'app' }));
 await db.set('counter', 0);
 await db.inc('counter', 1); // waits/retries if the other process holds the write lock
 ```

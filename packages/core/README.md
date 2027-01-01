@@ -68,7 +68,7 @@ The JSON driver (`deepbase-json`) is included automatically. Install additional 
 - [`deepblood`](https://www.npmjs.com/package/deepblood) - Embedded single-file database with a native engine, usable alone or as a driver (experimental)
 - [`deepbase-indexeddb`](https://www.npmjs.com/package/deepbase-indexeddb) - IndexedDB for browser environments
 
-`deepbase-drizzle`, `deepbase-mongodb`, `deepbase-redis` and `deepbase-redis-json` are [deprecated](https://github.com/clasen/DeepBase#deprecated-drivers) and get no new releases.
+`deepbase-drizzle`, `deepbase-mongodb`, `deepbase-redis` and `deepbase-redis-json` [ended with 4.x](https://github.com/clasen/DeepBase#deprecated-drivers).
 
 ### Multi-Driver Example
 
@@ -264,10 +264,6 @@ Except in `deepblood`, the driver reads the value from its own storage and `eval
 | `deepbase-json` | the object at the path from the JSON file (refreshed from disk first in `multiProcess` mode) |
 | `deepbase-sqlite` | the `key`/`value`/`seq` rows that build the object at the path; a chain that starts with `skip()`/`take()` is answered from the key index, so only the kept records are rebuilt |
 | `deepblood` | only the fields that `where()` and `orderBy()` compare, inside the engine, and then the records that remain; large collections get [indexes](https://github.com/clasen/DeepBase/tree/main/packages/deepblood#automatic-indexes) for the fields that `where()` searches by and `orderBy().take()` sorts by, built automatically; steps from the first `select()` on, and comparisons only JavaScript can resolve, run in memory |
-| `deepbase-drizzle` (deprecated) | the `key`/`value`/`seq` rows that build the object at the path |
-| `deepbase-mongodb` (deprecated) | the document stored under the first path segment, navigating the remaining segments |
-| `deepbase-redis` (deprecated) | the Redis key that holds the path root (`SCAN` + `GET` per key when querying the root) |
-| `deepbase-redis-json` (deprecated) | the RedisJSON document that holds the path root |
 | `deepbase-indexeddb` | the root object from IndexedDB, navigating the path in memory |
 
 Drivers that do not implement `query()` reject with `query() is not supported by <DriverName>`. With the encryption plugin, `query()` reads the whole encrypted document and evaluates the steps over its decrypted copy.

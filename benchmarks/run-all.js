@@ -12,11 +12,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const SCRIPTS = [
   'benchmark-json.js',
-  'benchmark-mongodb.js',
-  'benchmark-redis.js',
-  'benchmark-redis-json.js',
   'benchmark-sqlite.js',
-  'benchmark-drizzle.js',
   'benchmark-compare.js',
   'benchmark-migration.js',
 ];
