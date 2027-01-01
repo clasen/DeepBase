@@ -255,7 +255,7 @@ const hasAny = await db.query('users').where('age', '>', 100).any(); // false
 
 Steps run in chain order; without `orderBy()` records are ordered by key ascending, so pagination is stable. Comparisons are strict (no type coercion) and a missing field never matches, not even `null`. A missing path gives an empty collection; a path that does not hold an object rejects with an error naming the path. Arrays are out of scope for v1, and `query()` without a path queries the root object.
 
-Most drivers read the stored value and filter it in memory, so v1 makes no promise about native filtering or field indexes. `deepblood` runs `where()`, `orderBy()`, `skip()` and `take()` inside its engine, and [builds indexes](packages/deepblood/README.md#automatic-indexes) by itself for the fields that `where()` searches by and `orderBy().take()` sorts by. Another convenience: `deepbase-sqlite` answers a chain that starts with `skip()`/`take()` (including `first()` and `any()`) from its key index and rebuilds only the records it keeps. See [`deepbase` package docs](packages/core/README.md#querying-with-query) for the per-driver cost. The encryption plugin rejects `query()`.
+The JSON and IndexedDB drivers read the stored value and filter it in memory. `deepbase-sqlite` lets SQLite pick the records that an opening `where()` can keep, and [indexes those fields](packages/driver-sqlite/README.md#automatic-indexes) with `autoIndex: true`. `deepblood` runs `where()`, `orderBy()`, `skip()` and `take()` inside its engine, and [builds indexes](packages/deepblood/README.md#automatic-indexes) by itself for the fields that `where()` searches by and `orderBy().take()` sorts by. Another convenience: `deepbase-sqlite` answers a chain that starts with `skip()`/`take()` (including `first()` and `any()`) from its key index and rebuilds only the records it keeps. See [`deepbase` package docs](packages/core/README.md#querying-with-query) for the per-driver cost. The encryption plugin rejects `query()`.
 
 ### Optional Data Schema
 
@@ -765,25 +765,27 @@ MIT License - Copyright (c) Martin Clasen
 
 Each driver holds 10,000 records with nested fields and runs the same operations with its default
 options. Median of 7 runs on an Apple M4 Max with Node.js 22, measured on
-2026-12-31:
+2027-01-01:
 
 | Operations per second | JSON | SQLite | deepblood |
 |---|---:|---:|---:|
-| Sequential write | 130 | 52,000 | 125,000 |
-| Concurrent write | 130 | 178,000 | 545,000 |
-| Sequential read | 607,000 | 99,800 | 395,000 |
-| Increment | 130 | 66,700 | 176,000 |
-| Update | 130 | 27,800 | 124,000 |
-| Delete | 120 | 69,200 | 196,000 |
-| Queue (`add()` + `shift()`) | 130 | 35,000 | 112,000 |
-| `query().where()` | 82 | 20 | 230 |
-| Peak memory | 131 MB | 203 MB | 112 MB |
+| Sequential write | 120 | 49,500 | 121,000 |
+| Concurrent write | 120 | 166,000 | 497,000 |
+| Sequential read | 555,000 | 94,400 | 378,000 |
+| Increment | 120 | 65,700 | 172,000 |
+| Update | 120 | 27,000 | 119,000 |
+| Delete | 110 | 68,500 | 194,000 |
+| Queue (`add()` + `shift()`) | 120 | 34,300 | 109,000 |
+| `query().where()` | 80 | 46 | 224 |
+| Peak memory | 133 MB | 133 MB | 112 MB |
 
 - **JSON** keeps the data in memory, so it reads fastest. Every write saves the
   whole file, so writes slow down as the data grows: about 1,000/s with 1,000
-  records and 130/s with 10,000.
+  records and 120/s with 10,000.
 - **SQLite** keeps its write speed as the data grows and runs wherever Node.js
-  22.16+ or Bun does.
+  22.16+ or Bun does. Its
+  [automatic indexes](packages/driver-sqlite/README.md#automatic-indexes) are
+  off by default, and were in this table.
 - **deepblood** is the fastest at writing and querying. It is experimental and
   covers macOS arm64 and glibc Linux. After a few repeated queries it also builds
   [indexes](packages/deepblood/README.md#automatic-indexes).

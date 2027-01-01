@@ -257,12 +257,12 @@ Terminal methods: `toArray()`, `first()` (returns `null` when nothing matches), 
 
 ### Execution cost
 
-Except in `deepblood`, the driver reads the value from its own storage and `evaluateQuery()` filters it in memory. v1 makes no promise about native filtering or field indexes, and only `deepblood` has them:
+Every driver returns what `evaluateQuery()` gives over the whole object. They differ in how much they read first:
 
 | Driver | What `query()` reads before evaluating |
 | --- | --- |
 | `deepbase-json` | the object at the path from the JSON file (refreshed from disk first in `multiProcess` mode) |
-| `deepbase-sqlite` | the `key`/`value`/`seq` rows that build the object at the path; a chain that starts with `skip()`/`take()` is answered from the key index, so only the kept records are rebuilt |
+| `deepbase-sqlite` | the `key`/`value`/`seq` rows that build the object at the path; in large collections, a chain that starts with `where()` reads only the records SQLite finds it can keep, through [indexes](https://github.com/clasen/DeepBase/tree/main/packages/driver-sqlite#automatic-indexes) with `autoIndex: true`; a chain that starts with `skip()`/`take()` is answered from the key index, so only the kept records are rebuilt |
 | `deepblood` | only the fields that `where()` and `orderBy()` compare, inside the engine, and then the records that remain; large collections get [indexes](https://github.com/clasen/DeepBase/tree/main/packages/deepblood#automatic-indexes) for the fields that `where()` searches by and `orderBy().take()` sorts by, built automatically; steps from the first `select()` on, and comparisons only JavaScript can resolve, run in memory |
 | `deepbase-indexeddb` | the root object from IndexedDB, navigating the path in memory |
 
@@ -270,7 +270,7 @@ Drivers that do not implement `query()` reject with `query() is not supported by
 
 ### Native pagination windows
 
-`resolveQueryWindow()` turns a leading run of `skip()`/`take()` into an offset and a limit, and drivers that can address a sub-range of their storage use it. `deepbase-sqlite` reads the key index for that window and rebuilds only the records it keeps; `first()` and `any()` benefit because they are a single-record window. Steps before the window (`where`, `orderBy`, `select`) still force a full read, and the remaining steps run in memory. `deepbase-sqlite` bounds the optimization with `queryWindowMaxRecords` and `queryWindowMaxProbes` and falls back to the generic path when either budget is exceeded, so results never depend on storage order.
+`resolveQueryWindow()` turns a leading run of `skip()`/`take()` into an offset and a limit, and drivers that can address a sub-range of their storage use it. `deepbase-sqlite` reads the key index for that window and rebuilds only the records it keeps; `first()` and `any()` benefit because they are a single-record window. The remaining steps run in memory. A chain that starts with another step has no window. `deepbase-sqlite` bounds the optimization with `queryWindowMaxRecords` and `queryWindowMaxProbes` and falls back to the generic path when either budget is exceeded, so results never depend on storage order.
 
 ## API
 

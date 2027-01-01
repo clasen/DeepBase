@@ -79,6 +79,7 @@ new SqliteDriver({
   },
   queryWindowMaxRecords: 1000, // query() records a native window may reach
   queryWindowMaxProbes: 12000, // query() lookups the order guard may spend
+  autoIndex: false,           // Index the fields that where() searches most
   nidAlphabet: 'ABC...',      // Alphabet for ID generation
   nidLength: 10               // Length of generated IDs
 })
@@ -140,7 +141,7 @@ await driver.checkpoint('TRUNCATE');
 |--------|-----------|
 | `checkIntegrity()` | `PRAGMA integrity_check` on a temporary connection; returns its status verbatim. |
 | `backup(destination)` | Online copy from a temporary connection, verified before it resolves. Returns `destination`. |
-| `vacuum()` | Rebuilds the file to reclaim free pages. |
+| `vacuum()` | Rebuilds the file to reclaim free pages. Without `autoIndex`, it also removes the [automatic indexes](#automatic-indexes). |
 | `checkpoint(mode)` | `PASSIVE` (default), `FULL`, `RESTART` or `TRUNCATE`. Returns `{ busy, log, checkpointed }`. |
 
 `checkIntegrity()` and `backup()` open a temporary connection in `mode=rw`,
@@ -174,12 +175,48 @@ Each row also stores a database-assigned `seq` so reads that rebuild objects use
 
 ### Querying
 
-`db.query(...path)` evaluates `where` / `orderBy` / `skip` / `take` / `select` in memory and never pushes filters into SQLite. Terminals (`toArray`, `first`, `count`, `any`) return records shaped `{ id, value }`, where `id` is the property name and `value` the stored value:
+`db.query(...path)` runs `where` / `orderBy` / `skip` / `take` / `select` over the records at a path. Terminals (`toArray`, `first`, `count`, `any`) return records shaped `{ id, value }`, where `id` is the property name and `value` the stored value:
 
 ```javascript
 const adults = await db.query('users').where('age', '>=', 18).orderBy('age').toArray();
 // [{ id: 'alice', value: { name: 'Alice', age: 30 } }, ...]
 ```
+
+#### Filters
+
+When the chain *starts* with `where()`, SQLite picks the records that can match and the driver rebuilds only those. JavaScript then applies every step to them, so results are the same as reading the whole collection.
+
+| 100,000 records | Whole collection | Filter in SQLite | With an index |
+|---|---:|---:|---:|
+| `where('id', '=', x)` | 176 ms | 54 ms | 0.07 ms |
+| `where('address.zip', '=', x)`, 100 matches | 166 ms | 67 ms | 0.3 ms |
+| `where('score', '>', x)`, 100 matches | 165 ms | 56 ms | 0.6 ms |
+
+- It works with `=`, `in`, `>`, `>=`, `<` and `<=`, on fields of any depth. `!=` does not narrow the records.
+- The driver reads the whole collection when it has fewer than 2,000 rows, or when the filter keeps more than half of a first sample.
+- Array positions (`tags.0`), `length`, and ranges on strings with emoji are resolved in memory.
+
+#### Automatic indexes
+
+With `autoIndex: true`, the driver indexes a field by itself after 16 queries that visited every row of a collection of 10,000 rows or more to keep less than a tenth of its records. SQLite keeps the index in the file and up to date.
+
+```javascript
+new SqliteDriver({ path: dataPath, name: 'app', autoIndex: true })
+```
+
+It is off by default because every write has to update the indexes. With 100,000 records:
+
+| Indexes | `set()` per second | File |
+|---:|---:|---:|
+| 0 | 129,000 | 20.7 MB |
+| 1 | 58,000 | 22.9 MB |
+| 2 | 38,000 | 26.0 MB |
+| 4 | 20,000 | 30.4 MB |
+
+- Building one blocks the process: 0.14 s with 100,000 records and 1.3 s with 1,000,000.
+- A collection has four at most, and they stay until they are removed. `orderBy()` does not use them.
+- Every process that opens the file uses and maintains them, whatever its `autoIndex`.
+- To remove them, call `vacuum()` on a driver without `autoIndex`.
 
 #### Native pagination window
 
@@ -189,9 +226,8 @@ When the chain *starts* with `skip()`/`take()`, the driver answers that window f
 // Reads the key index plus 10 records, not the 20,000 records in the collection.
 const page = await db.query('users').skip(100).take(10).toArray();
 
-// Filters and ordering still run in memory, so a leading where()/orderBy()
-// falls back to reading the collection.
-const adults = await db.query('users').where('age', '>=', 18).take(10).toArray();
+// Ordering runs in memory, so a leading orderBy() reads the collection.
+const youngest = await db.query('users').orderBy('age').take(10).toArray();
 ```
 
 Two guards keep the native window cheaper than reading the collection, both configurable on the driver:

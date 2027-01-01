@@ -4,8 +4,12 @@ import fs from 'fs';
 import * as pathModule from 'path';
 import { isSqliteBusyError, withBusyRetry } from './busy.js';
 import { SQLITE_CONFIG, resolveSqliteConfig } from './config.js';
+import { ROOT_RANGE, compileFilter, dropIndexes, listIndexes } from './filter.js';
 import { backupFrom, checkIntegrityAt, checkpoint, vacuum } from './maintenance.js';
 import { ensureSchema } from './schema.js';
+import { immediateTransaction } from './transaction.js';
+
+const NO_LIMIT = -1;
 
 export class SqliteDriver extends DeepBaseDriver {
   constructor({
@@ -16,6 +20,7 @@ export class SqliteDriver extends DeepBaseDriver {
     busyRetry,
     queryWindowMaxRecords,
     queryWindowMaxProbes,
+    autoIndex,
     ...opts
   } = {}) {
     super(opts);
@@ -31,6 +36,7 @@ export class SqliteDriver extends DeepBaseDriver {
       busyRetry,
       queryWindowMaxRecords,
       queryWindowMaxProbes,
+      autoIndex,
     });
     this.name = name || 'default';
     this.path = path;
@@ -40,6 +46,7 @@ export class SqliteDriver extends DeepBaseDriver {
     this.busyRetry = config.busyRetry;
     this.queryWindowMaxRecords = config.queryWindowMaxRecords;
     this.queryWindowMaxProbes = config.queryWindowMaxProbes;
+    this.autoIndex = config.autoIndex;
 
     this.path = pathModule.resolve(this.path);
     this.fileName = pathModule.join(this.path, `${this.name}.db`);
@@ -48,6 +55,10 @@ export class SqliteDriver extends DeepBaseDriver {
     this._connectPromise = null;
     this._pendingWrites = [];
     this._drainingWrites = false;
+    this._filterLimits = SQLITE_CONFIG.filter;
+    this._indexes = null;
+    this._filterStatements = new Map();
+    this._scans = new Map();
   }
 
   _connectSync() {
@@ -81,9 +92,23 @@ export class SqliteDriver extends DeepBaseDriver {
     `);
     this.delStmt = this.db.prepare('DELETE FROM deepbase WHERE key = ?');
     this.getAllStmt = this.db.prepare('SELECT key, value FROM deepbase ORDER BY seq, key');
+    this.getRecordStmt = this.db.prepare(`
+      SELECT key, value FROM (
+        SELECT key, value, seq FROM deepbase WHERE key = ?
+        UNION ALL
+        SELECT key, value, seq FROM deepbase WHERE key >= ? AND key < ?
+      ) ORDER BY seq, key
+    `);
     this.getChildrenStmt = this.db.prepare(
       'SELECT key, value FROM deepbase WHERE key >= ? AND key < ? ORDER BY seq, key',
     );
+    this.getSampleStmt = this.db.prepare(
+      'SELECT key FROM deepbase WHERE key >= ? AND key < ? ORDER BY key LIMIT ?',
+    );
+    this.getKeyAtStmt = this.db.prepare(
+      'SELECT key FROM deepbase WHERE key >= ? AND key < ? ORDER BY key LIMIT 1 OFFSET ?',
+    );
+    this.getSchemaVersionStmt = this.db.prepare('PRAGMA schema_version');
     this.getFirstChildKeyStmt = this.db.prepare(
       'SELECT key FROM deepbase WHERE key >= ? AND key < ? ORDER BY seq, key LIMIT 1',
     );
@@ -110,7 +135,10 @@ export class SqliteDriver extends DeepBaseDriver {
   }
 
   async vacuum() {
-    return this._runMaintenance(() => vacuum(this.db));
+    return this._runMaintenance(() => {
+      if (!this.autoIndex) dropIndexes(this.db);
+      vacuum(this.db);
+    });
   }
 
   async checkpoint(mode = 'PASSIVE') {
@@ -158,6 +186,8 @@ export class SqliteDriver extends DeepBaseDriver {
       this.db.close();
     }
     this.db = null;
+    this._indexes = null;
+    this._filterStatements.clear();
     this._connected = false;
   }
 
@@ -295,7 +325,128 @@ export class SqliteDriver extends DeepBaseDriver {
       const records = this._readQueryWindow(path, window);
       if (records) return evaluateQuery(records, window.rest, { path });
     }
-    return evaluateQuery(this._getSync(path), steps, { path });
+    const records = steps[0]?.type === 'where'
+      ? this._readSnapshot(() => this._readFiltered(path, steps))
+      : null;
+    return evaluateQuery(records ?? this._getSync(path), steps, { path });
+  }
+
+  /** Run several reads against one state of the file, whatever other processes write. */
+  _readSnapshot(read) {
+    this.db.exec('BEGIN');
+    try {
+      return read();
+    } finally {
+      this.db.exec('COMMIT');
+    }
+  }
+
+  /**
+   * Read the records that can pass the where() steps opening a chain.
+   * @param {Array<string|number>} path - Path to the queried object
+   * @param {object[]} steps - Query descriptor steps
+   * @returns {object|null} Records keyed by id, or null when reading the collection is the way
+   */
+  _readFiltered(path, steps) {
+    const range = path.length === 0 ? ROOT_RANGE : this._childRange(this._pathToKey(path));
+    if (!this.getKeyAtStmt.get(...range, this._filterLimits.minRows - 1)) return null;
+    const filter = compileFilter(steps, range, name => this._escapeDots(name));
+    if (!filter) return null;
+    const sql = this._planFilter(range, filter);
+    if (!sql) return null;
+
+    const records = {};
+    const splitKeys = new Set();
+    for (const row of this._filterStatement(sql).all(...filter.parameters)) {
+      if (row.whole) this._setNestedValue(records, [this._keyToPath(row.key)[path.length]], JSON.parse(row.value));
+      else splitKeys.add(this._recordKey(row.key, range));
+    }
+    for (const key of splitKeys) {
+      for (const row of this.getRecordStmt.all(key, ...this._childRange(key))) {
+        this._setNestedValue(records, this._keyToPath(row.key).slice(path.length), JSON.parse(row.value));
+      }
+    }
+    return records;
+  }
+
+  /** Choose how to find the candidates, or null to read the whole collection. */
+  _planFilter(range, filter) {
+    const indexed = filter.findIndexed(this._readIndexes());
+    if (indexed?.equality) return filter.selectIndexed(indexed);
+
+    const { sampleRows, maxKeptRatio } = this._filterLimits;
+    const sample = this.getSampleStmt.all(...range, sampleRows);
+    const records = new Set(sample.map(row => this._recordKey(row.key, range))).size;
+    const counts = this._filterStatement(filter.measure()).get(...filter.parameters, sampleRows);
+    const isNarrow = condition => counts[condition.name] <= records * maxKeptRatio;
+    if (indexed && isNarrow(indexed)) return filter.selectIndexed(indexed);
+
+    const narrowest = filter.findNarrowest(counts);
+    if (!isNarrow(narrowest)) return null;
+    if (this.autoIndex) this._trackScan(filter, sample.length / records);
+    return filter.selectScanned(narrowest);
+  }
+
+  /** Prepare a statement of a filter once. Its values are parameters, so queries share it. */
+  _filterStatement(sql) {
+    let statement = this._filterStatements.get(sql);
+    if (!statement) {
+      if (this._filterStatements.size >= this._filterLimits.maxStatements) this._filterStatements.clear();
+      statement = this.db.prepare(sql);
+      this._filterStatements.set(sql, statement);
+    }
+    return statement;
+  }
+
+  /** Stored key of the record a row belongs to. */
+  _recordKey(key, range) {
+    const start = range[0].length;
+    return key.slice(0, start) + key.slice(start).match(/^(?:\\[^]|[^.])*/)[0];
+  }
+
+  /** Automatic indexes of the file, which any process can add or drop. */
+  _readIndexes() {
+    const version = this.getSchemaVersionStmt.get().schema_version;
+    if (this._indexes?.version !== version) this._indexes = { version, names: new Set(listIndexes(this.db)) };
+    return this._indexes.names;
+  }
+
+  /** Count a query that visited every row, and index its field once enough have. */
+  _trackScan(filter, rowsPerRecord) {
+    if (!this._canIndex(filter)) return;
+    const { afterScans, maxTrackedShapes } = SQLITE_CONFIG.index;
+    if (this._scans.size >= maxTrackedShapes) this._scans.clear();
+    const tracked = this._scans.get(filter.shape) ?? { count: 0, buildAt: afterScans };
+    this._scans.set(filter.shape, tracked);
+    tracked.count += 1;
+    if (tracked.count < tracked.buildAt) return;
+
+    // Whatever comes out of this attempt, the next one waits for twice the scans.
+    tracked.count = 0;
+    tracked.buildAt *= 2;
+    this._runExclusive(async () => {
+      if (this._connected) await withBusyRetry(() => this._buildIndex(filter, rowsPerRecord), this.busyRetry);
+    }).catch(error => {
+      // No caller waits for this, and a busy file gets its index later.
+      if (!isSqliteBusyError(error)) {
+        process.emitWarning(`deepbase-sqlite could not build an index: ${error.message}`, { code: error.code });
+      }
+    });
+  }
+
+  _canIndex(filter) {
+    const inCollection = [...this._readIndexes()].filter(name => name.startsWith(filter.indexPrefix));
+    return inCollection.length < SQLITE_CONFIG.index.maxPerCollection;
+  }
+
+  _buildIndex(filter, rowsPerRecord) {
+    const { minRows, maxKeptRatio } = SQLITE_CONFIG.index;
+    const counts = this._filterStatement(filter.measure()).get(...filter.parameters, NO_LIMIT);
+    const narrowest = filter.findNarrowest(counts);
+    if (counts.total < minRows || counts[narrowest.name] > (counts.total / rowsPerRecord) * maxKeptRatio) return;
+    immediateTransaction(this.db, () => {
+      if (this._canIndex(filter)) this.db.exec(filter.createIndex(narrowest));
+    })();
   }
 
   /**

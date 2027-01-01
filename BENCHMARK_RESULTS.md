@@ -99,7 +99,7 @@ bun run bench:sqlite
 
 ## Driver Comparison
 
-Measured on 2026-12-31 on an Apple M4 Max with Node.js 22 and the default options
+Measured on 2027-01-01 on an Apple M4 Max with Node.js 22 and the default options
 of each driver: median of 7 runs, each one in its own process. JSON runs 100
 operations per write measure, and SQLite and deepblood run 1,000. Concurrent
 writes start all of them at once. The queries are the first ones of the process, so
@@ -110,29 +110,29 @@ With 1,000 records:
 
 | Operation | JSON | SQLite | deepblood |
 |---|---:|---:|---:|
-| Sequential write | 986 | 46,639 | 158,040 |
-| Concurrent write | 949 | 174,706 | 479,808 |
-| Sequential read | 638,128 | 101,891 | 435,150 |
-| Increment | 933 | 66,798 | 181,416 |
-| Update | 924 | 31,763 | 126,217 |
-| Delete | 916 | 72,376 | 211,067 |
-| Queue (add + shift) | 996 | 34,806 | 110,962 |
-| query().where() | 728 | 329 | 6,407 |
-| Peak RSS (MB) | 73.1 | 82.4 | 67.2 |
+| Sequential write | 974 | 46,483 | 155,877 |
+| Concurrent write | 897 | 165,376 | 463,768 |
+| Sequential read | 614,811 | 99,836 | 427,904 |
+| Increment | 914 | 67,186 | 177,645 |
+| Update | 921 | 31,351 | 124,782 |
+| Delete | 835 | 72,637 | 208,044 |
+| Queue (add + shift) | 939 | 34,032 | 107,455 |
+| query().where() | 715 | 605 | 5,738 |
+| Peak RSS (MB) | 73.3 | 81.8 | 67.1 |
 
 With 10,000 records:
 
 | Operation | JSON | SQLite | deepblood |
 |---|---:|---:|---:|
-| Sequential write | 130 | 52,035 | 124,813 |
-| Concurrent write | 126 | 177,902 | 544,551 |
-| Sequential read | 606,546 | 99,761 | 395,100 |
-| Increment | 129 | 66,663 | 175,567 |
-| Update | 128 | 27,816 | 123,637 |
-| Delete | 118 | 69,185 | 196,361 |
-| Queue (add + shift) | 127 | 34,963 | 111,903 |
-| query().where() | 81.6 | 20.2 | 231 |
-| Peak RSS (MB) | 131 | 203 | 112 |
+| Sequential write | 122 | 49,517 | 121,075 |
+| Concurrent write | 121 | 166,198 | 496,740 |
+| Sequential read | 555,034 | 94,394 | 378,348 |
+| Increment | 122 | 65,741 | 172,475 |
+| Update | 121 | 26,972 | 119,154 |
+| Delete | 113 | 68,498 | 193,520 |
+| Queue (add + shift) | 122 | 34,324 | 108,891 |
+| query().where() | 79.5 | 45.6 | 224 |
+| Peak RSS (MB) | 133 | 133 | 112 |
 
 ## SQLite Range Optimization Validation
 

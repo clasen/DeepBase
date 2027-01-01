@@ -31,6 +31,24 @@ export const SQLITE_CONFIG = Object.freeze({
   // the window may reach, and how many order probes it may spend.
   queryWindowMaxRecords: 1000,
   queryWindowMaxProbes: 12000,
+  // query() lets SQLite pick the records a leading where() can keep. In a
+  // collection of minRows or more, its first rows tell whether that beats
+  // reading it all.
+  filter: Object.freeze({
+    minRows: 2000,
+    sampleRows: 200,
+    maxKeptRatio: 0.5,
+    maxStatements: 100,
+  }),
+  // With autoIndex, a field gets an index once queries that keep a small part of
+  // the collection have visited every row often enough to have paid for it.
+  index: Object.freeze({
+    minRows: 10000,
+    afterScans: 16,
+    maxKeptRatio: 0.1,
+    maxPerCollection: 4,
+    maxTrackedShapes: 1000,
+  }),
   // Writes queued while a commit runs share the next transaction, one SAVEPOINT
   // each. The cap bounds how long one batch holds the write lock.
   writeBatchMaxOps: 1000,
@@ -54,6 +72,7 @@ export function resolveSqliteConfig({
   busyRetry,
   queryWindowMaxRecords,
   queryWindowMaxProbes,
+  autoIndex,
 } = {}) {
   const resolvedPragma = pragma ?? SQLITE_CONFIG.defaultPragma;
   if (!Object.prototype.hasOwnProperty.call(SQLITE_CONFIG.pragmaProfiles, resolvedPragma)) {
@@ -88,6 +107,11 @@ export function resolveSqliteConfig({
   const resolvedQueryWindowMaxProbes = queryWindowMaxProbes ?? SQLITE_CONFIG.queryWindowMaxProbes;
   assertNonNegativeInteger('queryWindowMaxProbes', resolvedQueryWindowMaxProbes);
 
+  const resolvedAutoIndex = autoIndex ?? false;
+  if (typeof resolvedAutoIndex !== 'boolean') {
+    throw new TypeError('autoIndex must be a boolean');
+  }
+
   return {
     pragma: resolvedPragma,
     pragmaConfig: SQLITE_CONFIG.pragmaProfiles[resolvedPragma],
@@ -95,5 +119,6 @@ export function resolveSqliteConfig({
     busyRetry: resolvedBusyRetry,
     queryWindowMaxRecords: resolvedQueryWindowMaxRecords,
     queryWindowMaxProbes: resolvedQueryWindowMaxProbes,
+    autoIndex: resolvedAutoIndex,
   };
 }

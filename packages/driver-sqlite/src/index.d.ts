@@ -31,6 +31,11 @@ export interface SqliteDriverOptions extends DeepBaseDriverOptions {
     queryWindowMaxRecords?: number;
     /** Key-index lookups the `query()` order guard may spend before falling back. */
     queryWindowMaxProbes?: number;
+    /**
+     * Index the fields that `where()` searches most, in the file. Searches take
+     * microseconds and every write gets slower. Default: `false`.
+     */
+    autoIndex?: boolean;
 }
 
 export class SqliteDriver extends DeepBaseDriver {
@@ -44,6 +49,7 @@ export class SqliteDriver extends DeepBaseDriver {
     busyRetry: Required<SqliteBusyRetryOptions>;
     queryWindowMaxRecords: number;
     queryWindowMaxProbes: number;
+    autoIndex: boolean;
 
     /** Opens a temporary connection to the existing database, runs `PRAGMA integrity_check`,
      *  then closes it. Does not connect or mutate the driver database. */
@@ -57,7 +63,10 @@ export class SqliteDriver extends DeepBaseDriver {
      */
     backup(destination: string): Promise<string>;
 
-    /** Rebuilds the database file to reclaim free pages. Takes the write lock. */
+    /**
+     * Rebuilds the database file to reclaim free pages. Takes the write lock.
+     * Without `autoIndex`, it also removes the automatic indexes the file has.
+     */
     vacuum(): Promise<void>;
 
     /**
