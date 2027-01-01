@@ -1,6 +1,6 @@
 {
   "name": "deepblood",
-  "version": "4.4.1",
+  "version": "5.0.0",
   "description": "🩸 DeepBlood - Embedded single-file database with the DeepBase API and an engine written in Blood",
   "type": "module",
   "main": "src/index.cjs",
@@ -21,7 +21,7 @@
     "node": ">=22.16.0"
   },
   "peerDependencies": {
-    "deepbase": "^4.4.1"
+    "deepbase": "^5.0.0"
   },
   "scripts": {
     "build": "node scripts/build.js",

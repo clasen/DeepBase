@@ -1,6 +1,6 @@
 {
   "name": "deepbase-monorepo",
-  "version": "4.4.1",
+  "version": "5.0.0",
   "description": "DeepBase - Multi-driver persistence system monorepo",
   "private": true,
   "type": "module",
