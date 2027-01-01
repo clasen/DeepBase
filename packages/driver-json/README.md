@@ -285,7 +285,7 @@ await Promise.all([
 ]);
 ```
 
-See [`examples/08-concurrency-safe.js`](./examples/08-concurrency-safe.js) for detailed examples.
+See [`examples/08-concurrency-safe.js`](https://github.com/clasen/DeepBase/blob/main/examples/08-concurrency-safe.js) for detailed examples.
 
 ## ⏱️ Timeout Configuration
 
@@ -330,7 +330,7 @@ try {
 - ⚡ **Performance SLAs**: Enforce response time requirements
 - 🐛 **Debugging**: Identify slow operations during development
 
-See [`examples/09-timeout.js`](./examples/09-timeout.js) for examples and [`TIMEOUT_FEATURE.md`](./TIMEOUT_FEATURE.md) for detailed documentation.
+See [`examples/09-timeout.js`](https://github.com/clasen/DeepBase/blob/main/examples/09-timeout.js) for examples and [`TIMEOUT_FEATURE.md`](https://github.com/clasen/DeepBase/blob/main/TIMEOUT_FEATURE.md) for detailed documentation.
 
 ## 🎯 Available Drivers
 

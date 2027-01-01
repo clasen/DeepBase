@@ -1,6 +1,7 @@
 import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import { fork } from 'child_process';
 import { DeepBase } from '../../core/src/index.js';
@@ -11,6 +12,15 @@ import { SqliteDriver } from '../../driver-sqlite/src/SqliteDriver.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDataPath = path.join(__dirname, 'test-data');
+
+describe('JsonDriver CommonJS entry', function() {
+  it('exports the same class to import and require', function() {
+    const required = createRequire(import.meta.url)('../src/index.cjs');
+
+    assert.strictEqual(required, JsonDriver);
+    assert.strictEqual(required.JsonDriver, JsonDriver);
+  });
+});
 
 describe('JsonDriver', function() {
   let db;

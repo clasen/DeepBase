@@ -2,6 +2,7 @@ import assert from 'assert';
 import sqlite from 'node:sqlite';
 import fs from 'fs';
 import path from 'path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import { DeepBase } from '../../core/src/index.js';
 import { arrayScenarios, storedRowScenarios } from '../../core/test/array-scenario.js';
@@ -13,6 +14,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const testDataPath = path.join(__dirname, 'test-data');
 
 const PRAGMA_MODES = ['none', 'safe', 'balanced', 'fast'];
+
+describe('SqliteDriver CommonJS entry', function () {
+  it('exports the same classes to import and require', function () {
+    const required = createRequire(import.meta.url)('../src/index.cjs');
+
+    assert.strictEqual(required, SqliteDriver);
+    assert.strictEqual(required.SqliteDriver, SqliteDriver);
+    assert.strictEqual(required.SqliteFastDriver, SqliteDriver);
+  });
+});
 
 describe('SqliteDriver configuration', function () {
   it('should require an absolute storage path', function () {
